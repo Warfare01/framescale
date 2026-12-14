@@ -744,8 +744,10 @@ fn run(
     // The generated frame is only useful when the game is slower than the
     // screen. Two thresholds keep the choice from flickering.
     let hz = win::refresh_hz(monitor).unwrap_or(60).clamp(24, 480);
-    let refresh_dt = 1.0 / hz as f32;
-    let mut doubling = true;
+    let refresh = Duration::from_secs_f32(1.0 / hz as f32);
+    // Starts off: waiting for the screen on the first frames would hide the
+    // real rate of a fast game before it is measured.
+    let mut doubling = false;
     if let Ok(mut st) = status.lock() {
         st.hz = hz;
     }
@@ -820,6 +822,8 @@ fn run(
         // The image and the panel go back in front every second, even when the
         // game moves its own window.
         let mut last_front = Instant::now();
+        // One picture per refresh at most, so the loop keeps reading the game.
+        let mut next_present = Instant::now();
         // When the game hides its window to quit, no new frame comes. The
         // overlay stops after this delay instead of freezing the screen.
         let mut last_frame = Instant::now();
@@ -884,9 +888,27 @@ fn run(
             }
 
             let fresh = capture.update(&device.device, &device.ctx)?;
-            if fresh {
+
+            // The screen shows so many frames per second at most. When the
+            // game is already faster, a second generated frame cannot appear:
+            // keep it off, or the loop waits for nothing and the game's rate
+            // reads low.
+            if profile.frame_gen {
+                let base_now = capture.fps();
+                if doubling && base_now > hz as f32 * 0.95 {
+                    doubling = false;
+                } else if !doubling && base_now > hz as f32 * 0.1 && base_now < hz as f32 * 0.55 {
+                    doubling = true;
+                }
+            }
+
+            if fresh && Instant::now() >= next_present {
                 last_frame = Instant::now();
                 let src_size = capture.size();
+                // Wait for the screen only when the game stays under it. Above
+                // that, the wait would stop the capture and hide the real rate.
+                let wait = profile.vsync && doubling;
+                let mut shown = false;
 
                 if profile.frame_gen {
                     // Keep a copy of the last frame to build one intermediate frame.
@@ -895,14 +917,6 @@ fn run(
                         have_previous = false;
                     }
                     let buffers = pair.as_ref().expect("tampons de generation");
-
-                    if let Some(dt) = capture.frame_interval() {
-                        if doubling && dt < refresh_dt * 1.25 {
-                            doubling = false;
-                        } else if !doubling && dt > refresh_dt * 1.6 {
-                            doubling = true;
-                        }
-                    }
 
                     // On the very first frame there is nothing to blend with.
                     if have_previous && doubling {
@@ -924,11 +938,13 @@ fn run(
                             profile: &profile,
                         };
                         scaler.draw(&device.device, &device.ctx, request)?;
-                        presenter.present(profile.vsync)?;
-                        generated_frames += 1;
-                        total_frames += 1;
-                        gen_times.push_back(Instant::now());
-                        trim(&mut gen_times, RATE_WINDOW);
+                        if presenter.present(profile.vsync, wait)? {
+                            generated_frames += 1;
+                            total_frames += 1;
+                            shown = true;
+                            gen_times.push_back(Instant::now());
+                            trim(&mut gen_times, RATE_WINDOW);
+                        }
                     }
 
                     let current = capture
@@ -942,8 +958,10 @@ fn run(
                         profile: &profile,
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
-                    presenter.present(profile.vsync)?;
-                    total_frames += 1;
+                    if presenter.present(profile.vsync, wait)? {
+                        total_frames += 1;
+                        shown = true;
+                    }
 
                     // The copy is only useful for the next generated frame.
                     if doubling {
@@ -973,9 +991,20 @@ fn run(
                         profile: &profile,
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
-                    presenter.present(profile.vsync)?;
-                    total_frames += 1;
+                    if presenter.present(profile.vsync, wait)? {
+                        total_frames += 1;
+                        shown = true;
+                    }
                 }
+
+                // One refresh between two pictures. When the screen took none,
+                // come back sooner: the next frame should not wait a full one.
+                next_present = Instant::now()
+                    + if shown {
+                        refresh
+                    } else {
+                        refresh / 3
+                    };
 
                 if let Ok(mut st) = status.lock() {
                     st.src_size = src_size;
@@ -985,7 +1014,9 @@ fn run(
                     st.doubling = profile.frame_gen && doubling;
                 }
             } else {
-                std::thread::sleep(Duration::from_millis(2));
+                // Nothing to show yet: give the CPU back, but keep reading the
+                // capture so no game frame is lost.
+                std::thread::sleep(Duration::from_millis(if fresh { 1 } else { 2 }));
             }
 
             if last_report.elapsed() >= Duration::from_millis(250) {

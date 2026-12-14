@@ -3,6 +3,7 @@
 // itself, and the picture stays correct when the game window is covered.
 
 use std::collections::VecDeque;
+use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
@@ -35,7 +36,6 @@ pub struct WindowCapture {
     srv: Option<ID3D11ShaderResourceView>,
     size: (u32, u32),
     last_ts: Option<i64>,
-    interval: Option<f32>,
     /// Timestamps of the frames the game gave us, over the last second.
     stamps: VecDeque<i64>,
     last_at: Option<Instant>,
@@ -70,6 +70,12 @@ impl WindowCapture {
             .map_err(|e| anyhow!("session de capture impossible : {e}"))?;
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
+        // Without this call Windows 11 24H2 gives about 60 frames a second.
+        let unthrottled = ask_every_frame(&session);
+        crate::settings::log(&format!(
+            "capture : intervalle mini {} ({unthrottled})",
+            if unthrottled { "applique" } else { "non disponible" }
+        ));
         session
             .StartCapture()
             .map_err(|e| anyhow!("demarrage de la capture impossible : {e}"))?;
@@ -82,7 +88,6 @@ impl WindowCapture {
             srv: None,
             size: (size.Width as u32, size.Height as u32),
             last_ts: None,
-            interval: None,
             stamps: VecDeque::new(),
             last_at: None,
         })
@@ -98,12 +103,6 @@ impl WindowCapture {
 
     pub fn texture(&self) -> Option<&ID3D11Texture2D> {
         self.texture.as_ref()
-    }
-
-    /// Smoothed delay between two captured frames, in seconds. It comes from
-    /// the capture timestamps, so our own pacing does not distort it.
-    pub fn frame_interval(&self) -> Option<f32> {
-        self.interval
     }
 
     /// Frame rate of the game, from the timestamps of its own frames. It does
@@ -140,17 +139,8 @@ impl WindowCapture {
         newest
     }
 
-    /// Keep one second of frame timestamps, and the smoothed delay.
+    /// Keep one second of frame timestamps.
     fn note(&mut self, ticks: i64) {
-        if let Some(previous) = self.last_ts {
-            let delta = (ticks - previous) as f32 / 10_000_000.0;
-            if delta > 0.0 && delta < 10.0 {
-                self.interval = Some(match self.interval {
-                    Some(old) => old * 0.85 + delta * 0.15,
-                    None => delta,
-                });
-            }
-        }
         self.last_ts = Some(ticks);
         self.stamps.push_back(ticks);
         while self.stamps.len() > 480 {
@@ -227,6 +217,51 @@ impl WindowCapture {
         self.srv = srv;
         self.size = (width, height);
         Ok(())
+    }
+}
+
+/// Windows 11 24H2 (build 26100) lets the desktop composer hold a capture
+/// session to about 60 frames a second, unless the session asks for a shorter
+/// interval. The property sits on IGraphicsCaptureSession5, which this version
+/// of the Windows crate does not know, so the call is written by hand. It
+/// fails quietly on older Windows.
+fn ask_every_frame(session: &GraphicsCaptureSession) -> bool {
+    use windows::core::GUID;
+
+    const IID_SESSION5: GUID = GUID::from_u128(0x67c0_ea62_1f85_5061_925a_239b_e0ac_09cb);
+    // IInspectable fills slots 0 to 5: the getter is 6, the setter is 7.
+    const SLOT_RELEASE: usize = 2;
+    const SLOT_SET_MIN_UPDATE: usize = 7;
+
+    type Query = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32;
+    type SetInterval = unsafe extern "system" fn(*mut c_void, i64) -> i32;
+    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
+
+    unsafe {
+        let source = windows::core::Interface::as_raw(session);
+        if source.is_null() {
+            return false;
+        }
+        let source_vtbl = *(source as *mut *const usize);
+        if source_vtbl.is_null() {
+            return false;
+        }
+        let query: Query = std::mem::transmute(*source_vtbl);
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        if query(source, &IID_SESSION5, &mut raw) < 0 || raw.is_null() {
+            return false;
+        }
+        let vtable = *(raw as *mut *const usize);
+        if vtable.is_null() {
+            return false;
+        }
+        let set: SetInterval = std::mem::transmute(*vtable.add(SLOT_SET_MIN_UPDATE));
+        // TimeSpan counts 100 ns ticks: ask for a frame every 100 microseconds
+        // at most, so only the screen limits the delivery.
+        let applied = set(raw, 1_000) >= 0;
+        let release: Release = std::mem::transmute(*vtable.add(SLOT_RELEASE));
+        let _ = release(raw);
+        applied
     }
 }
 

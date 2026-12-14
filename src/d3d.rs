@@ -747,13 +747,26 @@ impl Presenter {
         })
     }
 
-    pub fn present(&self, vsync: bool) -> Result<()> {
-        let flags = if !vsync && self.allow_tearing {
+    /// Show the back buffer. `wait` asks the vertical sync to hold the call
+    /// until the next refresh; without it the call returns at once and says
+    /// false when the screen is not ready. A frame that the screen refused is
+    /// not counted: the loop must keep reading the game meanwhile.
+    pub fn present(&self, vsync: bool, wait: bool) -> Result<bool> {
+        let mut flags = if !vsync && self.allow_tearing {
             DXGI_PRESENT_ALLOW_TEARING
         } else {
             DXGI_PRESENT(0)
         };
+        if vsync && !wait {
+            flags |= DXGI_PRESENT_DO_NOT_WAIT;
+        }
         let hr = unsafe { self.swap.Present(if vsync { 1 } else { 0 }, flags) };
-        hr.ok().map_err(|e| anyhow!("Present a echoue : {e}"))
+        if hr.is_ok() {
+            Ok(true)
+        } else if hr == DXGI_ERROR_WAS_STILL_DRAWING {
+            Ok(false)
+        } else {
+            Err(anyhow!("Present a echoue : code {:#x}", hr.0))
+        }
     }
 }
