@@ -466,6 +466,9 @@ pub struct Settings {
     pub presets: Vec<CustomPreset>,
     /// Name of the executable chosen last time, to select it again at start.
     pub last_exe: Option<String>,
+    /// Preset applied last, ready-made or saved. A game without a saved
+    /// profile starts with it, so a named setting comes back after a restart.
+    pub last_preset: Option<String>,
     /// Start the processing by itself when the game window is in front.
     pub auto_start: bool,
 }

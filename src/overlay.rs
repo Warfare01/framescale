@@ -63,10 +63,15 @@ pub fn fps_from_gaps(frames: usize, span_secs: f32) -> f32 {
     }
 }
 
-/// Frames per second from the timestamps of the frames themselves.
+/// Frames per second from the timestamps of the frames themselves. A queue
+/// whose newest frame is old reads 0: a stopped game must show 0, not the
+/// figure it had a moment ago.
 fn rate(times: &VecDeque<Instant>) -> f32 {
     match (times.front(), times.back()) {
         (Some(first), Some(last)) => {
+            if last.elapsed() > Duration::from_millis(500) {
+                return 0.0;
+            }
             fps_from_gaps(times.len(), last.duration_since(*first).as_secs_f32())
         }
         _ => 0.0,
@@ -819,9 +824,9 @@ fn run(
         // overlay stops after this delay instead of freezing the screen.
         let mut last_frame = Instant::now();
         const GONE_DELAY: Duration = Duration::from_secs(2);
-        // Timestamps of the frames themselves, one second deep.
-        let mut capture_times: VecDeque<Instant> = VecDeque::new();
-        let mut present_times: VecDeque<Instant> = VecDeque::new();
+        // Timestamps of the generated frames, one second deep. The rate of the
+        // game itself comes from the capture timestamps, not from this loop.
+        let mut gen_times: VecDeque<Instant> = VecDeque::new();
         let mut total_frames = 0u64;
         let mut generated_frames = 0u64;
         let mut last_topmost = profile.topmost;
@@ -882,8 +887,6 @@ fn run(
             if fresh {
                 last_frame = Instant::now();
                 let src_size = capture.size();
-                capture_times.push_back(Instant::now());
-                trim(&mut capture_times, RATE_WINDOW);
 
                 if profile.frame_gen {
                     // Keep a copy of the last frame to build one intermediate frame.
@@ -924,8 +927,8 @@ fn run(
                         presenter.present(profile.vsync)?;
                         generated_frames += 1;
                         total_frames += 1;
-                        present_times.push_back(Instant::now());
-                        trim(&mut present_times, RATE_WINDOW);
+                        gen_times.push_back(Instant::now());
+                        trim(&mut gen_times, RATE_WINDOW);
                     }
 
                     let current = capture
@@ -941,16 +944,24 @@ fn run(
                     scaler.draw(&device.device, &device.ctx, request)?;
                     presenter.present(profile.vsync)?;
                     total_frames += 1;
-                    present_times.push_back(Instant::now());
-                    trim(&mut present_times, RATE_WINDOW);
 
-                    if let Some(texture) = capture.texture() {
-                        let source: ID3D11Resource = texture.cast()?;
-                        let previous: ID3D11Resource = buffers.previous.cast()?;
-                        unsafe { device.ctx.CopyResource(&previous, &source) };
-                        have_previous = true;
+                    // The copy is only useful for the next generated frame.
+                    if doubling {
+                        if let Some(texture) = capture.texture() {
+                            let source: ID3D11Resource = texture.cast()?;
+                            let previous: ID3D11Resource = buffers.previous.cast()?;
+                            unsafe { device.ctx.CopyResource(&previous, &source) };
+                            have_previous = true;
+                        }
+                    } else {
+                        have_previous = false;
                     }
                 } else {
+                    // No generation in use: give the two full-size textures back.
+                    if pair.is_some() {
+                        pair = None;
+                        have_previous = false;
+                    }
                     let current = capture
                         .srv()
                         .ok_or_else(|| anyhow!("vue de capture absente"))?;
@@ -964,8 +975,6 @@ fn run(
                     scaler.draw(&device.device, &device.ctx, request)?;
                     presenter.present(profile.vsync)?;
                     total_frames += 1;
-                    present_times.push_back(Instant::now());
-                    trim(&mut present_times, RATE_WINDOW);
                 }
 
                 if let Ok(mut st) = status.lock() {
@@ -980,10 +989,11 @@ fn run(
             }
 
             if last_report.elapsed() >= Duration::from_millis(250) {
-                // Counts over one second of real frame timestamps.
-                let base_fps = rate(&capture_times);
-                let total_fps = rate(&present_times);
-                let generated_fps = (total_fps - base_fps).max(0.0);
+                // The game rate comes from the capture timestamps. Neither the
+                // vertical sync nor our own drawing can change it.
+                let base_fps = capture.fps();
+                let generated_fps = rate(&gen_times);
+                let total_fps = base_fps + generated_fps;
                 let frame_ms = if total_fps > 0.1 {
                     1000.0 / total_fps
                 } else {
@@ -1008,10 +1018,11 @@ fn run(
                             .clone()
                             .unwrap_or_else(|| "Personnalise".to_string()),
                         footer: format!(
-                            "{} · {}x{}{}",
+                            "{} · {}x{} · {} Hz{}",
                             profile.mode.label(),
                             size.0,
                             size.1,
+                            hz,
                             if generated_fps > 0.5 { " · +1" } else { "" }
                         ),
                     });

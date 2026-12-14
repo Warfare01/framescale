@@ -182,6 +182,14 @@ fn profile_for_demo() -> Profile {
         .and_then(|exe| settings.find(exe))
         .cloned()
         .unwrap_or_default();
+    // A game without a saved profile starts on the preset used last time.
+    if profile.preset.is_none() {
+        if let Some(name) = settings.last_preset.clone() {
+            if let Some(choice) = settings.find_preset(&name) {
+                settings.apply_preset(&choice, &mut profile);
+            }
+        }
+    }
     // The demo wants its panel visible, on the game's own monitor.
     profile.show_stats = true;
     profile.borderless = false;

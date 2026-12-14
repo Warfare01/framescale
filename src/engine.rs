@@ -38,14 +38,23 @@ impl Engine {
 
     pub fn select(&mut self, window: WindowRef) {
         self.stop();
-        let mut profile = self
-            .settings
-            .find(&window.exe)
-            .cloned()
-            .unwrap_or_else(|| Profile {
-                exe: window.exe.clone(),
-                ..Profile::default()
-            });
+        let mut profile = match self.settings.find(&window.exe).cloned() {
+            Some(profile) => profile,
+            None => {
+                let mut profile = Profile {
+                    exe: window.exe.clone(),
+                    ..Profile::default()
+                };
+                // A game without a saved profile starts on the preset used
+                // last time, so a named setting is not lost after a restart.
+                if let Some(name) = self.settings.last_preset.clone() {
+                    if let Some(choice) = self.settings.find_preset(&name) {
+                        self.settings.apply_preset(&choice, &mut profile);
+                    }
+                }
+                profile
+            }
+        };
         profile.exe = window.exe.clone();
         self.profile = profile;
         self.message = format!("Fenetre choisie : {} ({})", window.title, window.exe);
@@ -252,8 +261,17 @@ impl Engine {
             return;
         };
         self.settings.apply_preset(&choice, &mut self.profile);
+        self.settings.last_preset = Some(name.to_string());
+        self.remember_preset();
         self.message = format!("Preset applique : {name}.");
         self.sync();
+    }
+
+    /// Keep the name of the preset in use on disk, to find it again later.
+    fn remember_preset(&mut self) {
+        if let Err(err) = settings::save(&self.settings) {
+            settings::log(&format!("preset courant non enregistre : {err:#}"));
+        }
     }
 
     /// Pass to the next preset: ready-made ones first, then the saved ones.
@@ -274,6 +292,8 @@ impl Engine {
         };
         let name = self.settings.preset_name(&choices[next]);
         self.settings.apply_preset(&choices[next], &mut self.profile);
+        self.settings.last_preset = Some(name.clone());
+        self.remember_preset();
         self.message = format!("Preset : {name}");
         self.sync();
     }
@@ -290,6 +310,7 @@ impl Engine {
         saved.preset = None;
         self.settings.upsert_preset(name, &saved);
         self.profile.preset = Some(name.to_string());
+        self.settings.last_preset = Some(name.to_string());
         match settings::save(&self.settings) {
             Ok(()) => self.message = format!("Preset {name} enregistre."),
             Err(err) => self.message = format!("Enregistrement du preset impossible : {err:#}"),

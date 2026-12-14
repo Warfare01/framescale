@@ -343,7 +343,7 @@ impl FrameScaleApp {
                 "Afficher les compteurs sur le jeu",
             )
             .on_hover_text(
-                "Petit cadre noir en haut a gauche : images du jeu, images generees et total par seconde. Le raccourci fait la meme chose.",
+                "Petit cadre noir en haut a droite : images du jeu, images generees, frequence de l'ecran. Le raccourci fait la meme chose.",
             );
             // Second path to the same switch, for when the keys do not answer.
             if ui

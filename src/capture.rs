@@ -2,10 +2,14 @@
 // Capturing the window, and not the screen, means the overlay cannot capture
 // itself, and the picture stays correct when the game window is covered.
 
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
 use anyhow::{anyhow, Result};
 use windows::core::{factory, Interface};
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
+    GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -18,6 +22,11 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+/// One second of capture timestamps, in 100 ns ticks.
+const RATE_TICKS: i64 = 10_000_000;
+/// After this long without a frame, the game is not drawing: the rate is 0.
+const QUIET: Duration = Duration::from_millis(400);
+
 pub struct WindowCapture {
     pool: Direct3D11CaptureFramePool,
     _session: GraphicsCaptureSession,
@@ -27,6 +36,9 @@ pub struct WindowCapture {
     size: (u32, u32),
     last_ts: Option<i64>,
     interval: Option<f32>,
+    /// Timestamps of the frames the game gave us, over the last second.
+    stamps: VecDeque<i64>,
+    last_at: Option<Instant>,
 }
 
 impl WindowCapture {
@@ -71,6 +83,8 @@ impl WindowCapture {
             size: (size.Width as u32, size.Height as u32),
             last_ts: None,
             interval: None,
+            stamps: VecDeque::new(),
+            last_at: None,
         })
     }
 
@@ -92,27 +106,75 @@ impl WindowCapture {
         self.interval
     }
 
+    /// Frame rate of the game, from the timestamps of its own frames. It does
+    /// not depend on how fast our overlay draws, so a slow filter pass or the
+    /// vertical sync cannot change the figure.
+    pub fn fps(&self) -> f32 {
+        if self.stamps.len() < 2 {
+            return 0.0;
+        }
+        if self.last_at.map(|at| at.elapsed() > QUIET).unwrap_or(true) {
+            return 0.0;
+        }
+        let first = *self.stamps.front().expect("premier horodatage");
+        let last = *self.stamps.back().expect("dernier horodatage");
+        let span = (last - first) as f32 / RATE_TICKS as f32;
+        if span <= 0.0 {
+            return 0.0;
+        }
+        ((self.stamps.len() - 1) as f32 / span).min(1000.0)
+    }
+
+    /// Take every frame the pool holds, keep the newest. The old frames only
+    /// feed the timestamps: dropping them would hide the game's real rate.
+    fn drain(&mut self) -> Option<Direct3D11CaptureFrame> {
+        let mut newest: Option<Direct3D11CaptureFrame> = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Ok(stamp) = frame.SystemRelativeTime() {
+                self.note(stamp.Duration);
+            }
+            if let Some(older) = newest.replace(frame) {
+                let _ = older.Close();
+            }
+        }
+        newest
+    }
+
+    /// Keep one second of frame timestamps, and the smoothed delay.
+    fn note(&mut self, ticks: i64) {
+        if let Some(previous) = self.last_ts {
+            let delta = (ticks - previous) as f32 / 10_000_000.0;
+            if delta > 0.0 && delta < 10.0 {
+                self.interval = Some(match self.interval {
+                    Some(old) => old * 0.85 + delta * 0.15,
+                    None => delta,
+                });
+            }
+        }
+        self.last_ts = Some(ticks);
+        self.stamps.push_back(ticks);
+        while self.stamps.len() > 480 {
+            self.stamps.pop_front();
+        }
+        if let Some(newest) = self.stamps.back().copied() {
+            while let Some(oldest) = self.stamps.front() {
+                if newest - *oldest > RATE_TICKS {
+                    self.stamps.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.last_at = Some(Instant::now());
+    }
+
     /// Copy the newest frame into our own texture. Returns false when no new
     /// frame is ready yet.
     pub fn update(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<bool> {
-        let frame = match self.pool.TryGetNextFrame() {
-            Ok(frame) => frame,
-            Err(_) => return Ok(false),
+        let frame = match self.drain() {
+            Some(frame) => frame,
+            None => return Ok(false),
         };
-        if let Ok(stamp) = frame.SystemRelativeTime() {
-            // TimeSpan counts 100 ns ticks.
-            let ticks = stamp.Duration;
-            if let Some(previous) = self.last_ts {
-                let delta = (ticks - previous) as f32 / 10_000_000.0;
-                if delta > 0.0 && delta < 10.0 {
-                    self.interval = Some(match self.interval {
-                        Some(old) => old * 0.85 + delta * 0.15,
-                        None => delta,
-                    });
-                }
-            }
-            self.last_ts = Some(ticks);
-        }
 
         let content = frame.ContentSize()?;
         let width = content.Width.max(1) as u32;
