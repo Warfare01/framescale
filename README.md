@@ -78,6 +78,8 @@ Pour le refaire apres avoir change l'image source :
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1
 ```
 
+L'icone contient six tailles, toutes en bitmap : `rc.exe` refuse les entrees PNG d'un `.ico`. Les tailles 16 et 32 pixels servent a la barre des taches et aux raccourcis.
+
 L'icone et la version sont aussi gravees dans `framescale.exe` : `build.rs` compile `res/framescale.rc` avec `rc.exe` du Windows SDK. Le raccourci de bureau, la barre des taches et l'explorateur affichent donc le logo. Si `rc.exe` manque, la compilation continue avec l'icone par defaut.
 
 Pour controler le resultat :

@@ -1,69 +1,94 @@
-# Build assets/logo.png and assets/framescale.ico from assets/logo.jpg.
+# Build assets/framescale.ico from the logo picture.
 # Usage: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1
+#
+# Every size is stored as a plain bitmap, because rc.exe refuses PNG entries in
+# an icon ("old DIB"). Small sizes matter: the taskbar and shortcuts read 16 and
+# 32 pixels.
 
 Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
-# Prefer the cleaned PNG, which has transparent corners; fall back to the JPEG.
 $src = Join-Path $root "assets\logo.png"
 if (-not (Test-Path $src)) { $src = Join-Path $root "assets\logo.jpg" }
-$png = Join-Path $root "assets\logo.png"
 $ico = Join-Path $root "assets\framescale.ico"
 
 $source = [System.Drawing.Image]::FromFile($src)
+$sizes = @(256, 128, 64, 48, 32, 16)
+$blobs = New-Object System.Collections.ArrayList
 
-function Resize-To {
-    param([System.Drawing.Image]$image, [int]$size)
-    $bmp = New-Object System.Drawing.Bitmap($size, $size)
+foreach ($size in $sizes) {
+    $bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $g.DrawImage($image, 0, 0, $size, $size)
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $g.DrawImage($source, 0, 0, $size, $size)
     $g.Dispose()
-    return $bmp
-}
 
-# Store logo: 512 px PNG.
-$big = Resize-To $source 512
-$big.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
-$big.Dispose()
-
-# Icon: one PNG image per size, packed into a single .ico container.
-$sizes = @(256, 128, 64, 48, 32, 16)
-$blobs = @()
-foreach ($size in $sizes) {
-    $bmp = Resize-To $source $size
-    $stream = New-Object System.IO.MemoryStream
-    $bmp.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-    $blobs += , $stream.ToArray()
-    $stream.Dispose()
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $size, $size)
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $pixels = New-Object byte[] ($data.Stride * $size)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $pixels, 0, $pixels.Length)
+    $stride = $data.Stride
+    $bmp.UnlockBits($data)
     $bmp.Dispose()
+
+    $maskStride = [int]([Math]::Floor(($size + 31) / 32) * 4)
+    $buffer = New-Object System.IO.MemoryStream
+    $w = New-Object System.IO.BinaryWriter($buffer)
+    $w.Write([UInt32]40)                      # header size
+    $w.Write([Int32]$size)                    # width
+    $w.Write([Int32]($size * 2))              # height: colours plus mask
+    $w.Write([UInt16]1)                       # planes
+    $w.Write([UInt16]32)                      # bits per pixel
+    $w.Write([UInt32]0)                       # compression: none
+    $w.Write([UInt32]($size * $size * 4))     # colour bytes
+    $w.Write([Int32]0)                        # x pixels per metre
+    $w.Write([Int32]0)                        # y pixels per metre
+    $w.Write([UInt32]0)                       # colours used
+    $w.Write([UInt32]0)                       # important colours
+    for ($y = $size - 1; $y -ge 0; $y--) {    # rows go bottom-up
+        $w.Write($pixels, $y * $stride, $size * 4)
+    }
+    $mask = New-Object byte[] ($maskStride * $size)
+    $w.Write($mask)
+    $w.Flush()
+    $bytes = $buffer.ToArray()
+    $w.Dispose()
+    $buffer.Dispose()
+    [void]$blobs.Add($bytes)
 }
 $source.Dispose()
 
 $out = New-Object System.IO.MemoryStream
 $writer = New-Object System.IO.BinaryWriter($out)
-$writer.Write([UInt16]0)            # reserved
-$writer.Write([UInt16]1)            # type: icon
-$writer.Write([UInt16]$sizes.Count) # number of images
+$writer.Write([UInt16]0)                 # reserved
+$writer.Write([UInt16]1)                 # type: icon
+$writer.Write([UInt16]$sizes.Count)      # number of images
 $offset = 6 + 16 * $sizes.Count
 for ($i = 0; $i -lt $sizes.Count; $i++) {
-    $size = $sizes[$i]
-    $dim = if ($size -ge 256) { 0 } else { $size }
-    $writer.Write([Byte]$dim)   # width
-    $writer.Write([Byte]$dim)   # height
-    $writer.Write([Byte]0)      # palette
-    $writer.Write([Byte]0)      # reserved
-    $writer.Write([UInt16]1)    # colour planes
-    $writer.Write([UInt16]32)   # bits per pixel
+    $dim = if ($sizes[$i] -ge 256) { 0 } else { $sizes[$i] }
+    $writer.Write([Byte]$dim)            # width
+    $writer.Write([Byte]$dim)            # height
+    $writer.Write([Byte]0)               # palette colours
+    $writer.Write([Byte]0)               # reserved
+    $writer.Write([UInt16]1)             # planes
+    $writer.Write([UInt16]32)            # bits per pixel
     $writer.Write([UInt32]$blobs[$i].Length)
     $writer.Write([UInt32]$offset)
     $offset += $blobs[$i].Length
 }
-foreach ($blob in $blobs) { $writer.Write($blob) }
+for ($i = 0; $i -lt $sizes.Count; $i++) { $writer.Write($blobs[$i]) }
 $writer.Flush()
 [System.IO.File]::WriteAllBytes($ico, $out.ToArray())
 $writer.Dispose()
 $out.Dispose()
 
-Write-Output ("logo.png {0} octets, framescale.ico {1} octets" -f (Get-Item $png).Length, (Get-Item $ico).Length)
+$check = [System.IO.File]::ReadAllBytes($ico)
+$text = @()
+for ($i = 0; $i -lt $sizes.Count; $i++) {
+    $pos = 6 + 16 * $i
+    $len = [BitConverter]::ToUInt32($check, $pos + 8)
+    $text += ("{0}px={1}o" -f $sizes[$i], $len)
+}
+Write-Output ("framescale.ico : {0} octets ({1})" -f (Get-Item $ico).Length, ($text -join ", "))
