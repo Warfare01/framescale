@@ -23,7 +23,11 @@ Le projet est ecrit en Rust et ne partage aucun code avec Lossless Scaling. Il r
 - **Tearing** : option pour presenter sans synchronisation verticale.
 - **Plein ecran sans bordure** : la fenetre du jeu recoit un style popup et couvre son moniteur. Le style d'origine est rendu a l'arret.
 - **Generation d'images (experimentale)** : l'overlay presente deux images par image capturee. La seconde est un fondu entre les deux dernieres captures. Il n'y a pas encore de modele de mouvement : c'est la base qui permet de regler la cadence et la latence.
-- **Panneau en jeu** : `Ctrl+Alt+O` affiche un panneau sur le jeu. Il donne les images du jeu par seconde, les images generees et le total, une courbe des dernieres secondes, le filtre actif et la taille capturee. Le panneau ne prend pas les clics et ne vole pas le focus.
+- **Panneau en jeu** : `Ctrl+Alt+O` affiche un panneau sur le jeu. Il donne les images du jeu par seconde, les images generees et le total, le temps reel entre deux images en millisecondes, une courbe des dernieres secondes, le filtre actif et la taille capturee. Le panneau ne prend pas les clics et ne vole pas le focus.
+
+  Les chiffres viennent d'horodatages releves a chaque image, sur une fenetre glissante d'une seconde. Rien n'est deduit de la frequence de l'ecran ni d'un compteur arrondi.
+
+  Limite : c'est la cadence des images que la capture recoit. Une image lachee par la capture n'est pas comptee. La cadence exacte des `Present()` du jeu se lit autrement, avec une session ETW sur les fournisseurs `Microsoft-Windows-DXGI` et `Microsoft-Windows-D3D9`, comme le font PresentMon (Intel, MIT) et les compteurs open source du meme genre. Cette methode demande les droits administrateur ; elle n'est pas encore branchee.
 - **Raccourcis globaux** : demarrer/arreter (`Ctrl+Alt+S`), basculer le plein ecran sans bordure (`Ctrl+Alt+B`), passer au filtre suivant (`Ctrl+Alt+F`), afficher les compteurs (`Ctrl+Alt+O`). Ils marchent quand le jeu a le focus et se changent dans l'interface. Si un autre programme possede deja une combinaison, FrameScale la surveille au clavier : le raccourci marche quand meme. L'interface affiche l'etat de chaque combinaison sous la section `Raccourcis`.
 - **Profils par jeu** : un profil par nom d'executable, enregistre dans `%APPDATA%\FrameScale\profiles.json`. La liste permet de charger un profil d'un clic. La derniere fenetre choisie est selectionnee au lancement.
 - **Demarrage automatique** : le traitement commence seul quand la fenetre du jeu choisi passe au premier plan.

@@ -553,8 +553,8 @@ impl FrameScaleApp {
                     status.src_size.0, status.src_size.1, status.dst_size.0, status.dst_size.1
                 ));
                 ui.label(format!(
-                    "• jeu {:.0} • generees {:.0} • total {:.0} images/s",
-                    status.base_fps, status.generated_fps, status.fps
+                    "• jeu {:.0} • generees {:.0} • total {:.0} images/s • {:.1} ms par image",
+                    status.base_fps, status.generated_fps, status.fps, status.frame_ms
                 ));
                 if status.hz > 0 {
                     ui.label(format!("• ecran {} Hz", status.hz));

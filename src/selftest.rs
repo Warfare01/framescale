@@ -12,7 +12,7 @@ use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -131,11 +131,12 @@ pub fn run() -> Result<String> {
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
     let stats_toggle_line = stats_toggle_smoke()?;
+    let rates_line = rates_check()?;
     let preset_line = presets_check()?;
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -539,11 +540,14 @@ fn stats_toggle_smoke() -> Result<String> {
         }
     }
 
-    fn pump(millis: u32) {
+    // The test window must keep painting, otherwise the capture has nothing new
+    // to count and the panel would show zero.
+    fn pump(hwnd: HWND, millis: u32) {
         let end = Instant::now() + Duration::from_millis(millis as u64);
         let mut msg = MSG::default();
         loop {
             unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -592,7 +596,7 @@ fn stats_toggle_smoke() -> Result<String> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
-    pump(150);
+    pump(hwnd, 150);
 
     let result = (|| -> Result<String> {
         let mut profile = Profile {
@@ -604,7 +608,7 @@ fn stats_toggle_smoke() -> Result<String> {
             crate::win::WinHandle(hwnd.0 as isize),
             profile.clone(),
         )?;
-        pump(1400);
+        pump(hwnd, 1400);
         if panel_visible() {
             overlay.stop();
             return Err(anyhow!("le panneau est visible alors qu'il est eteint"));
@@ -612,13 +616,25 @@ fn stats_toggle_smoke() -> Result<String> {
 
         profile.show_stats = true;
         overlay.set_profile(profile);
-        pump(1400);
+        pump(hwnd, 1400);
         let shown = panel_visible();
+        // The numbers must come from the frames that really ran.
+        let status = overlay.status();
         overlay.stop();
         if !shown {
             return Err(anyhow!("le panneau reste cache apres la demande"));
         }
-        Ok("compteurs : panneau cache, puis affiche a la demande".to_string())
+        if status.base_fps <= 0.0 || status.frame_ms <= 0.0 {
+            return Err(anyhow!(
+                "compteurs muets : jeu {:.1} i/s, {:.1} ms",
+                status.base_fps,
+                status.frame_ms
+            ));
+        }
+        Ok(format!(
+            "compteurs : panneau cache, puis affiche ; {:.0} i/s mesurees, {:.1} ms par image",
+            status.base_fps, status.frame_ms
+        ))
     })();
 
     unsafe {
@@ -626,6 +642,19 @@ fn stats_toggle_smoke() -> Result<String> {
         let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
     }
     result
+}
+
+/// The frame rate is built from real frame gaps, never from the refresh rate.
+fn rates_check() -> Result<String> {
+    let sixty = crate::overlay::fps_from_gaps(61, 1.0);
+    let none = crate::overlay::fps_from_gaps(1, 1.0);
+    let half = crate::overlay::fps_from_gaps(31, 1.0);
+    if (sixty - 60.0).abs() > 0.01 || half != 30.0 || none != 0.0 {
+        return Err(anyhow!(
+            "le calcul des images par seconde est faux ({sixty}, {half}, {none})"
+        ));
+    }
+    Ok(format!("compteurs : 60 intervalles en 1 s donnent {sixty:.1} i/s"))
 }
 
 fn slug(mode: ScaleMode) -> &'static str {

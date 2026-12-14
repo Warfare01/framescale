@@ -1,6 +1,7 @@
 // The borderless window that shows the upscaled picture.
 // It runs on its own thread with its own D3D11 device and swap chain.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,40 @@ use crate::d3d::{Device, DrawRequest, Presenter, Scaler};
 use crate::settings::Profile;
 use crate::win::{self, WinHandle};
 
+/// The counters read the timestamps of the frames themselves, over the last
+/// second. Nothing is guessed from the screen refresh rate.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Frames per second from a count of frames and the time they really took.
+pub fn fps_from_gaps(frames: usize, span_secs: f32) -> f32 {
+    if frames < 2 || span_secs <= 0.0 {
+        0.0
+    } else {
+        (frames - 1) as f32 / span_secs
+    }
+}
+
+/// Frames per second from the timestamps of the frames themselves.
+fn rate(times: &VecDeque<Instant>) -> f32 {
+    match (times.front(), times.back()) {
+        (Some(first), Some(last)) => {
+            fps_from_gaps(times.len(), last.duration_since(*first).as_secs_f32())
+        }
+        _ => 0.0,
+    }
+}
+
+fn trim(times: &mut VecDeque<Instant>, keep: Duration) {
+    let now = Instant::now();
+    while let Some(front) = times.front() {
+        if now.duration_since(*front) > keep {
+            times.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OverlayStatus {
     pub running: bool,
@@ -45,6 +80,8 @@ pub struct OverlayStatus {
     pub base_fps: f32,
     /// Generated frames per second.
     pub generated_fps: f32,
+    /// Real time between two shown frames, in milliseconds.
+    pub frame_ms: f32,
     pub frames: u64,
     pub generated: u64,
     /// Refresh rate of the output monitor, 0 when unknown.
@@ -614,9 +651,9 @@ fn run(
         };
 
         let mut last_report = Instant::now();
-        let mut frames_in_window = 0u32;
-        let mut captured_in_window = 0u32;
-        let mut generated_in_window = 0u32;
+        // Timestamps of the frames themselves, one second deep.
+        let mut capture_times: VecDeque<Instant> = VecDeque::new();
+        let mut present_times: VecDeque<Instant> = VecDeque::new();
         let mut total_frames = 0u64;
         let mut generated_frames = 0u64;
         let mut last_topmost = profile.topmost;
@@ -664,7 +701,8 @@ fn run(
             let fresh = capture.update(&device.device, &device.ctx)?;
             if fresh {
                 let src_size = capture.size();
-                captured_in_window += 1;
+                capture_times.push_back(Instant::now());
+                trim(&mut capture_times, RATE_WINDOW);
 
                 if profile.frame_gen {
                     // Keep a copy of the last frame to build one intermediate frame.
@@ -704,9 +742,9 @@ fn run(
                         scaler.draw(&device.device, &device.ctx, request)?;
                         presenter.present(profile.vsync)?;
                         generated_frames += 1;
-                        generated_in_window += 1;
-                        frames_in_window += 1;
                         total_frames += 1;
+                        present_times.push_back(Instant::now());
+                        trim(&mut present_times, RATE_WINDOW);
                     }
 
                     let current = capture
@@ -721,8 +759,9 @@ fn run(
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
                     presenter.present(profile.vsync)?;
-                    frames_in_window += 1;
                     total_frames += 1;
+                    present_times.push_back(Instant::now());
+                    trim(&mut present_times, RATE_WINDOW);
 
                     if let Some(texture) = capture.texture() {
                         let source: ID3D11Resource = texture.cast()?;
@@ -743,8 +782,9 @@ fn run(
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
                     presenter.present(profile.vsync)?;
-                    frames_in_window += 1;
                     total_frames += 1;
+                    present_times.push_back(Instant::now());
+                    trim(&mut present_times, RATE_WINDOW);
                 }
 
                 if let Ok(mut st) = status.lock() {
@@ -758,38 +798,42 @@ fn run(
                 std::thread::sleep(Duration::from_millis(2));
             }
 
-            if last_report.elapsed() >= Duration::from_millis(500) {
-                let secs = last_report.elapsed().as_secs_f32().max(0.001);
-                let base_fps = captured_in_window as f32 / secs;
-                let generated_fps = generated_in_window as f32 / secs;
-                let total_fps = frames_in_window as f32 / secs;
+            if last_report.elapsed() >= Duration::from_millis(250) {
+                // Counts over one second of real frame timestamps.
+                let base_fps = rate(&capture_times);
+                let total_fps = rate(&present_times);
+                let generated_fps = (total_fps - base_fps).max(0.0);
+                let frame_ms = if total_fps > 0.1 {
+                    1000.0 / total_fps
+                } else {
+                    0.0
+                };
                 if let Ok(mut st) = status.lock() {
                     st.fps = total_fps;
                     st.base_fps = base_fps;
                     st.generated_fps = generated_fps;
+                    st.frame_ms = frame_ms;
                 }
                 if let Some(window) = stats.as_ref() {
                     let size = capture.size();
-                    let extra = if generated_fps > 0.5 {
-                        "plus une image sur deux"
-                    } else {
-                        "sans image ajoutee"
-                    };
                     window.update(
                         base_fps,
                         generated_fps,
                         total_fps,
                         format!(
-                            "{} · {}x{} · {extra}",
+                            "{} · {}x{} · {:.1} ms{}",
                             profile.mode.label(),
                             size.0,
-                            size.1
+                            size.1,
+                            frame_ms,
+                            if generated_fps > 0.5 {
+                                " · +1 image"
+                            } else {
+                                ""
+                            }
                         ),
                     );
                 }
-                frames_in_window = 0;
-                captured_in_window = 0;
-                generated_in_window = 0;
                 last_report = Instant::now();
             }
         }
