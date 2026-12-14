@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
-use windows::core::{w, Interface};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Gdi::{
@@ -17,7 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HMENU,
-    PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage, UnregisterClassW, MSG, PM_REMOVE,
+    FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage,
+    UnregisterClassW, MSG, PM_REMOVE,
     SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::Win32::Graphics::Direct3D11::*;
@@ -129,10 +130,12 @@ pub fn run() -> Result<String> {
     let blend_line = blend_smoke(&device, &mut scaler, &source)?;
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
+    let stats_toggle_line = stats_toggle_smoke()?;
     let preset_line = presets_check()?;
+    let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{preset_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -501,6 +504,121 @@ fn capture_smoke(device: &Device, scaler: &mut Scaler) -> Result<String> {
             "capture de fenetre : {}x{} capturee, moyenne {:.1} : ok",
             src_size.0, src_size.1, mean
         ))
+    })();
+
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
+    }
+    result
+}
+
+/// The counter panel must stay hidden, then appear, while the scaling runs.
+/// This is the effect the shortcut and the interface both ask for.
+fn stats_toggle_smoke() -> Result<String> {
+    unsafe extern "system" fn test_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let brush = CreateSolidBrush(COLORREF(0x003070B0));
+                let mut rc = windows::Win32::Foundation::RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                FillRect(hdc, &rc, brush);
+                let _ = DeleteObject(brush);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_DESTROY => LRESULT(0),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    fn pump(millis: u32) {
+        let end = Instant::now() + Duration::from_millis(millis as u64);
+        let mut msg = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn panel_visible() -> bool {
+        match unsafe { FindWindowW(w!("FrameScaleStats"), PCWSTR::null()) } {
+            Ok(hwnd) if !hwnd.is_invalid() => unsafe { IsWindowVisible(hwnd).as_bool() },
+            _ => false,
+        }
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None) }?;
+    let class_name = w!("FrameScaleStatsToggle");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(test_proc),
+        hInstance: HINSTANCE(hinstance.0),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            class_name,
+            w!("FrameScale compteurs test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            120,
+            120,
+            420,
+            320,
+            HWND::default(),
+            HMENU::default(),
+            HINSTANCE(hinstance.0),
+            None,
+        )
+    }
+    .map_err(|e| anyhow!("fenetre de test impossible : {e}"))?;
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    pump(150);
+
+    let result = (|| -> Result<String> {
+        let mut profile = Profile {
+            mode: ScaleMode::Lanczos,
+            show_stats: false,
+            ..Profile::default()
+        };
+        let mut overlay = crate::overlay::Overlay::start(
+            crate::win::WinHandle(hwnd.0 as isize),
+            profile.clone(),
+        )?;
+        pump(1400);
+        if panel_visible() {
+            overlay.stop();
+            return Err(anyhow!("le panneau est visible alors qu'il est eteint"));
+        }
+
+        profile.show_stats = true;
+        overlay.set_profile(profile);
+        pump(1400);
+        let shown = panel_visible();
+        overlay.stop();
+        if !shown {
+            return Err(anyhow!("le panneau reste cache apres la demande"));
+        }
+        Ok("compteurs : panneau cache, puis affiche a la demande".to_string())
     })();
 
     unsafe {

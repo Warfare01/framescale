@@ -293,6 +293,11 @@ impl Engine {
         self.bound_hotkeys = Some(wanted);
     }
 
+    /// What the shortcut thread did with each combination, for the interface.
+    pub fn hotkey_states(&self) -> Vec<crate::hotkeys::HotkeyState> {
+        self.hotkeys.as_ref().map(|h| h.report()).unwrap_or_default()
+    }
+
     pub fn shutdown(&mut self) {
         self.stop();
         if let Some(mut listener) = self.hotkeys.take() {

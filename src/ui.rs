@@ -195,13 +195,23 @@ impl FrameScaleApp {
             "Garder la fenetre du jeu au premier plan",
         )
         .on_hover_text("La fenetre du jeu reste devant les autres fenetres.");
-        ui.checkbox(
-            &mut profile.show_stats,
-            "Afficher les compteurs sur le jeu",
-        )
-        .on_hover_text(
-            "Petit cadre noir en haut a gauche : images du jeu, images generees et total par seconde. Le raccourci fait la meme chose.",
-        );
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut profile.show_stats,
+                "Afficher les compteurs sur le jeu",
+            )
+            .on_hover_text(
+                "Petit cadre noir en haut a gauche : images du jeu, images generees et total par seconde. Le raccourci fait la meme chose.",
+            );
+            // Second path to the same switch, for when the keys do not answer.
+            if ui
+                .button("Basculer maintenant")
+                .on_hover_text("Meme chose que le raccourci des compteurs, sans le clavier.")
+                .clicked()
+            {
+                profile.show_stats = !profile.show_stats;
+            }
+        });
         ui.checkbox(&mut profile.vsync, "Synchronisation verticale")
             .on_hover_text("Attend le rafraichissement de l'ecran. Pas d'image dechiree, un peu plus de latence.");
         if !profile.vsync {
@@ -328,6 +338,16 @@ impl FrameScaleApp {
             self.engine.rebind_hotkeys();
         }
         ui.label("Un raccourci sans Ctrl, Alt ou Shift n'est pas enregistre.");
+        for state in self.engine.hotkey_states() {
+            if state.registered {
+                ui.small(format!("{} : pret", state.label));
+            } else {
+                ui.small(format!(
+                    "{} : deja pris par un autre programme, surveille au clavier",
+                    state.label
+                ));
+            }
+        }
     }
 
     fn profile_ui(&mut self, ui: &mut egui::Ui) {
