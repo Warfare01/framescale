@@ -1,0 +1,660 @@
+// Headless check: compile the shaders, upscale a test pattern with every
+// method, read the result back and check that it is plausible.
+// Run with: framescale.exe --selftest
+
+use std::ffi::c_void;
+use std::path::PathBuf;
+
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use windows::core::{w, Interface};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HMENU,
+    PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage, UnregisterClassW, MSG, PM_REMOVE,
+    SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+
+use crate::d3d::{Device, Scaler};
+use crate::settings::{Profile, ScaleMode};
+
+const SRC_W: u32 = 320;
+const SRC_H: u32 = 180;
+const DST_W: u32 = 1280;
+const DST_H: u32 = 720;
+
+pub fn run() -> Result<String> {
+    let (device, driver) = match Device::with_driver(D3D_DRIVER_TYPE_HARDWARE) {
+        Ok(device) => (device, "GPU"),
+        Err(_) => (Device::with_driver(D3D_DRIVER_TYPE_WARP)?, "WARP (logiciel)"),
+    };
+    let out_dir = std::env::temp_dir().join("framescale-selftest");
+    std::fs::create_dir_all(&out_dir)?;
+
+    let adapters = crate::d3d::list_adapters();
+    let amd_line = match crate::win::amd_software() {
+        Some(amd) => format!(
+            "AMD Software : {} {} (pilote {})",
+            amd.edition, amd.version, amd.driver
+        ),
+        None => "AMD Software : non detecte".to_string(),
+    };
+
+    let adlx_line = match crate::adlx::probe() {
+        Ok(text) => format!("ADLX : {text}"),
+        Err(err) => format!("ADLX : indisponible ({err}#)"),
+    };
+
+    let adapter_line = match adapters.first() {
+        Some(first) => match Device::for_adapter(first.index) {
+            Ok(_) => format!(
+                "{} carte(s) : GPU 0 utilisable, {}",
+                adapters.len(),
+                first.label()
+            ),
+            Err(err) => format!("{} carte(s) : GPU 0 refusee ({err})", adapters.len()),
+        },
+        None => "aucune carte listee".to_string(),
+    };
+
+    let source = create_source(&device)?;
+    let mut scaler = Scaler::new(&device.device)?;
+
+    let target = create_target(&device, DST_W, DST_H)?;
+    let staging = create_staging(&device, DST_W, DST_H)?;
+
+    let mut hashes: Vec<(ScaleMode, u64)> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+
+    for mode in ScaleMode::ALL {
+        let profile = Profile {
+            mode,
+            sharpness: 0.4,
+            ..Profile::default()
+        };
+        let params = crate::d3d::DrawRequest {
+            src: &source.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &target.rtv,
+            dst: (DST_W, DST_H),
+            profile: &profile,
+        };
+        scaler.draw(&device.device, &device.ctx, params)?;
+
+        let pixels = read_back(&device, &target.texture, &staging, DST_W, DST_H)?;
+        let hash = fnv(&pixels);
+        let mean = pixels.iter().map(|v| *v as u64).sum::<u64>() as f64 / pixels.len() as f64;
+        let bmp = out_dir.join(format!("{}.bmp", slug(mode)));
+        write_bmp(&bmp, DST_W, DST_H, &pixels)?;
+        lines.push(format!(
+            "{:<12} moyenne {:6.1}  empreinte {hash:016x}  -> {}",
+            mode.label(),
+            mean,
+            bmp.display()
+        ));
+        if mean < 1.0 {
+            return Err(anyhow!("{} produit une image noire", mode.label()));
+        }
+        if mode == ScaleMode::Integer {
+            check_integer_blocks(&pixels, 4)?;
+            lines.push("             blocs 4x4 uniformes : ok".to_string());
+        }
+        hashes.push((mode, hash));
+    }
+
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            if hashes[i].1 == hashes[j].1 {
+                return Err(anyhow!(
+                    "{} et {} donnent la meme image",
+                    hashes[i].0.label(),
+                    hashes[j].0.label()
+                ));
+            }
+        }
+    }
+
+    let nis_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Nis)?;
+    let cas_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Cas)?;
+    let blend_line = blend_smoke(&device, &mut scaler, &source)?;
+    let capture_line = capture_smoke(&device, &mut scaler)?;
+    let stats_line = crate::overlay::stats_smoke()?;
+
+    Ok(format!(
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}",
+        ScaleMode::ALL.len(),
+        lines.join("\n")
+    ))
+}
+
+/// A sharpening pass must earn its place: against the same upscale without it,
+/// the picture changes and the edges get steeper.
+fn sharpen_smoke(
+    device: &Device,
+    scaler: &mut Scaler,
+    source: &Source,
+    mode: ScaleMode,
+) -> Result<String> {
+    let target = create_target(device, DST_W, DST_H)?;
+    let staging = create_staging(device, DST_W, DST_H)?;
+    let mut shot = |mode: ScaleMode, sharpness: f32| -> Result<Vec<u8>> {
+        let profile = Profile {
+            mode,
+            sharpness,
+            ..Profile::default()
+        };
+        scaler.draw(
+            &device.device,
+            &device.ctx,
+            crate::d3d::DrawRequest {
+                src: &source.srv,
+                src_size: (SRC_W, SRC_H),
+                target: &target.rtv,
+                dst: (DST_W, DST_H),
+                profile: &profile,
+            },
+        )?;
+        read_back(device, &target.texture, &staging, DST_W, DST_H)
+    };
+
+    // Compare at the same sharpness: the plain Lanczos pass alone, then the
+    // same upscale with the sharpening pass on top. Only the second pass
+    // differs, so the effect of the sharpening is visible.
+    let plain = shot(ScaleMode::Lanczos, 1.0)?;
+    let sharp = shot(mode, 1.0)?;
+    let diff = plain
+        .iter()
+        .zip(sharp.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64)
+        .sum::<u64>() as f64
+        / plain.len() as f64;
+    let steepness = |pixels: &[u8]| -> f64 {
+        let mut total = 0u64;
+        for y in 0..DST_H {
+            for x in 1..DST_W {
+                let i = ((y * DST_W + x) * 4) as usize;
+                total += (pixels[i] as i32 - pixels[i - 4] as i32).unsigned_abs() as u64;
+            }
+        }
+        total as f64 / ((DST_W - 1) * DST_H) as f64
+    };
+    let (soft_edge, sharp_edge) = (steepness(&plain), steepness(&sharp));
+    if diff < 0.2 {
+        return Err(anyhow!(
+            "l'affutage de {} ne change pas l'image (ecart {diff:.2})",
+            mode.label()
+        ));
+    }
+    if sharp_edge <= soft_edge {
+        return Err(anyhow!(
+            "l'affutage de {} ne durcit pas les contours ({soft_edge:.1} -> {sharp_edge:.1})",
+            mode.label()
+        ));
+    }
+    Ok(format!(
+        "affutage {} : ecart {diff:.2} avec le Lanczos seul, contours {soft_edge:.1} -> {sharp_edge:.1} : ok",
+        mode.label()
+    ))
+}
+
+/// Blend the test image with itself: the result must be the source image, which
+/// checks the frame generation pass and its two texture inputs.
+fn blend_smoke(device: &Device, scaler: &mut Scaler, source: &Source) -> Result<String> {
+    let target = create_target(device, SRC_W, SRC_H)?;
+    let staging = create_staging(device, SRC_W, SRC_H)?;
+    scaler.blend(
+        &device.ctx,
+        &source.srv,
+        &source.srv,
+        &target.rtv,
+        (SRC_W, SRC_H),
+        0.5,
+    )?;
+    let blended = read_back(device, &target.texture, &staging, SRC_W, SRC_H)?;
+
+    let profile = Profile {
+        mode: ScaleMode::Integer,
+        ..Profile::default()
+    };
+    scaler.draw(
+        &device.device,
+        &device.ctx,
+        crate::d3d::DrawRequest {
+            src: &source.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &target.rtv,
+            dst: (SRC_W, SRC_H),
+            profile: &profile,
+        },
+    )?;
+    let reference = read_back(device, &target.texture, &staging, SRC_W, SRC_H)?;
+
+    let diff = blended
+        .iter()
+        .zip(reference.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).abs())
+        .max()
+        .unwrap_or(0);
+    if diff > 2 {
+        return Err(anyhow!(
+            "le fondu de deux images identiques differe de l'original (ecart {diff})"
+        ));
+    }
+    // Ghost guard: blending two very different frames must give the newest one.
+    let other = create_flat(device, 250, 250, 250)?;
+    scaler.blend(
+        &device.ctx,
+        &source.srv,
+        &other.srv,
+        &target.rtv,
+        (SRC_W, SRC_H),
+        0.5,
+    )?;
+    let guarded = read_back(device, &target.texture, &staging, SRC_W, SRC_H)?;
+    scaler.draw(
+        &device.device,
+        &device.ctx,
+        crate::d3d::DrawRequest {
+            src: &other.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &target.rtv,
+            dst: (SRC_W, SRC_H),
+            profile: &profile,
+        },
+    )?;
+    let other_ref = read_back(device, &target.texture, &staging, SRC_W, SRC_H)?;
+    let guard_diff = guarded
+        .iter()
+        .zip(other_ref.iter())
+        .map(|(a, b)| (*a as i32 - *b as i32).abs())
+        .max()
+        .unwrap_or(0);
+    if guard_diff > 2 {
+        return Err(anyhow!(
+            "le fondu de deux images differentes garde une image double (ecart {guard_diff})"
+        ));
+    }
+    Ok(format!(
+        "fondu (generation d'image) : ecart {diff} sur images identiques, {guard_diff} sur images differentes : ok"
+    ))
+}
+
+/// One plain colour texture, used to check the ghost guard of the blend pass.
+fn create_flat(device: &Device, r: u8, g: u8, b: u8) -> Result<Source> {
+    let mut data = vec![0u8; (SRC_W * SRC_H * 4) as usize];
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel[0] = b;
+        pixel[1] = g;
+        pixel[2] = r;
+        pixel[3] = 255;
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: SRC_W,
+        Height: SRC_H,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr() as *const c_void,
+        SysMemPitch: SRC_W * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    unsafe { device.device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)) }?;
+    let texture = texture.ok_or_else(|| anyhow!("texture unie non creee"))?;
+    let resource: ID3D11Resource = texture.cast()?;
+    let mut srv: Option<ID3D11ShaderResourceView> = None;
+    unsafe { device.device.CreateShaderResourceView(&resource, None, Some(&mut srv)) }?;
+    Ok(Source {
+        srv: srv.ok_or_else(|| anyhow!("vue unie non creee"))?,
+        texture,
+    })
+}
+
+/// Create a small window, capture it with Windows Graphics Capture and push the
+/// picture through the scaler. This checks the capture path without a game.
+fn capture_smoke(device: &Device, scaler: &mut Scaler) -> Result<String> {
+    unsafe extern "system" fn test_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let brush = CreateSolidBrush(COLORREF(0x003070B0));
+                let mut rc = windows::Win32::Foundation::RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                FillRect(hdc, &rc, brush);
+                let _ = DeleteObject(brush);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    fn pump(millis: u32) {
+        let end = Instant::now() + Duration::from_millis(millis as u64);
+        let mut msg = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None) }?;
+    let class_name = w!("FrameScaleSelfTest");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(test_proc),
+        hInstance: HINSTANCE(hinstance.0),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            class_name,
+            w!("FrameScale capture test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            60,
+            60,
+            420,
+            320,
+            HWND::default(),
+            HMENU::default(),
+            HINSTANCE(hinstance.0),
+            None,
+        )
+    }
+    .map_err(|e| anyhow!("fenetre de test impossible : {e}"))?;
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    pump(150);
+
+    let result = (|| -> Result<String> {
+        let mut capture = crate::capture::WindowCapture::new(&device.device, hwnd)?;
+        let mut fresh = false;
+        for _ in 0..400 {
+            pump(2);
+            if capture.update(&device.device, &device.ctx)? {
+                fresh = true;
+                break;
+            }
+        }
+        if !fresh {
+            return Err(anyhow!("aucune image recue de la fenetre de test"));
+        }
+        let src_size = capture.size();
+        let srv = capture.srv().ok_or_else(|| anyhow!("vue de capture absente"))?;
+        let target = create_target(device, DST_W, DST_H)?;
+        let staging = create_staging(device, DST_W, DST_H)?;
+        let profile = Profile {
+            mode: ScaleMode::Lanczos,
+            sharpness: 0.3,
+            ..Profile::default()
+        };
+        scaler.draw(
+            &device.device,
+            &device.ctx,
+            crate::d3d::DrawRequest {
+                src: srv,
+                src_size,
+                target: &target.rtv,
+                dst: (DST_W, DST_H),
+                profile: &profile,
+            },
+        )?;
+        let pixels = read_back(device, &target.texture, &staging, DST_W, DST_H)?;
+        let mean = pixels.iter().map(|v| *v as u64).sum::<u64>() as f64 / pixels.len() as f64;
+        if mean < 1.0 {
+            return Err(anyhow!("la capture de fenetre donne une image noire"));
+        }
+        Ok(format!(
+            "capture de fenetre : {}x{} capturee, moyenne {:.1} : ok",
+            src_size.0, src_size.1, mean
+        ))
+    })();
+
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
+    }
+    result
+}
+
+fn slug(mode: ScaleMode) -> &'static str {
+    match mode {
+        ScaleMode::Integer => "integer",
+        ScaleMode::Lanczos => "lanczos",
+        ScaleMode::Fsr1 => "fsr1",
+        ScaleMode::Nis => "nis",
+        ScaleMode::SharpBilinear => "sharp-bilinear",
+        ScaleMode::BicubicCas => "bicubic-cas-approx",
+        ScaleMode::Cas => "cas-amd",
+    }
+}
+
+struct Source {
+    srv: ID3D11ShaderResourceView,
+    #[allow(dead_code)]
+    texture: ID3D11Texture2D,
+}
+
+fn create_source(device: &Device) -> Result<Source> {
+    let mut data = vec![0u8; (SRC_W * SRC_H * 4) as usize];
+    for y in 0..SRC_H {
+        for x in 0..SRC_W {
+            let block = ((x / 16 + y / 16) % 2) as u8 * 190;
+            let gradient = (x * 255 / SRC_W) as u8;
+            let index = ((y * SRC_W + x) * 4) as usize;
+            data[index] = block / 2 + gradient / 3;
+            data[index + 1] = block;
+            data[index + 2] = gradient;
+            data[index + 3] = 255;
+        }
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: SRC_W,
+        Height: SRC_H,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr() as *const c_void,
+        SysMemPitch: SRC_W * 4,
+        SysMemSlicePitch: 0,
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    unsafe { device.device.CreateTexture2D(&desc, Some(&init), Some(&mut texture)) }?;
+    let texture = texture.ok_or_else(|| anyhow!("texture source non creee"))?;
+    let resource: ID3D11Resource = texture.cast()?;
+    let mut srv: Option<ID3D11ShaderResourceView> = None;
+    unsafe { device.device.CreateShaderResourceView(&resource, None, Some(&mut srv)) }?;
+    Ok(Source {
+        srv: srv.ok_or_else(|| anyhow!("vue source non creee"))?,
+        texture,
+    })
+}
+
+struct Target {
+    texture: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+}
+
+fn create_target(device: &Device, width: u32, height: u32) -> Result<Target> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        ..Default::default()
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    unsafe { device.device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+    let texture = texture.ok_or_else(|| anyhow!("texture cible non creee"))?;
+    let resource: ID3D11Resource = texture.cast()?;
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    unsafe { device.device.CreateRenderTargetView(&resource, None, Some(&mut rtv)) }?;
+    Ok(Target {
+        texture,
+        rtv: rtv.ok_or_else(|| anyhow!("vue cible non creee"))?,
+    })
+}
+
+fn create_staging(device: &Device, width: u32, height: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        ..Default::default()
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    unsafe { device.device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+    texture.ok_or_else(|| anyhow!("texture de lecture non creee"))
+}
+
+fn read_back(
+    device: &Device,
+    target: &ID3D11Texture2D,
+    staging: &ID3D11Texture2D,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
+    let target_res: ID3D11Resource = target.cast()?;
+    let staging_res: ID3D11Resource = staging.cast()?;
+    unsafe {
+        device.ctx.CopyResource(&staging_res, &target_res);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        device.ctx.Map(
+            &staging_res,
+            0,
+            D3D11_MAP_READ,
+            0,
+            Some(&mut mapped),
+        )?;
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let row_bytes = (width * 4) as usize;
+        for y in 0..height as usize {
+            let src = mapped.pData as *const u8;
+            let row = src.add(y * mapped.RowPitch as usize);
+            std::ptr::copy_nonoverlapping(row, pixels.as_mut_ptr().add(y * row_bytes), row_bytes);
+        }
+        device.ctx.Unmap(&staging_res, 0);
+        Ok(pixels)
+    }
+}
+
+fn check_integer_blocks(pixels: &[u8], scale: u32) -> Result<()> {
+    let width = DST_W;
+    for y in (0..DST_H).step_by(scale as usize) {
+        for x in (0..width).step_by(scale as usize) {
+            let base = ((y * width + x) * 4) as usize;
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let px = x + dx;
+                    let py = y + dy;
+                    if px >= width || py >= DST_H {
+                        continue;
+                    }
+                    let index = ((py * width + px) * 4) as usize;
+                    if pixels[index..index + 3] != pixels[base..base + 3] {
+                        return Err(anyhow!(
+                            "le mode entier n'est pas uniforme par bloc en ({px},{py}) : {:?} vs {:?} (bloc a {x},{y})",
+                            &pixels[index..index + 3],
+                            &pixels[base..base + 3]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fnv(data: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in data {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn write_bmp(path: &PathBuf, width: u32, height: u32, bgra: &[u8]) -> Result<()> {
+    let image_size = width * height * 4;
+    let file_size = 54 + image_size;
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(-(height as i32)).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&image_size.to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    out.extend_from_slice(bgra);
+    std::fs::write(path, out)?;
+    Ok(())
+}

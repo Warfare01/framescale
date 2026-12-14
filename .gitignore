@@ -1,0 +1,6 @@
+/target
+*.pdb
+*.exe
+
+.freebuff/
+installer/FrameScale-Setup.exe

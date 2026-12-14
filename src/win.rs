@@ -1,0 +1,578 @@
+// Win32 helpers: window list, exe name, monitors, borderless mode, key names.
+
+use std::ffi::c_void;
+
+use anyhow::{anyhow, Result};
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, MAX_PATH, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
+    DEVMODEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// A window handle that can be stored and sent between threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WinHandle(pub isize);
+
+impl WinHandle {
+    pub fn new(hwnd: HWND) -> Self {
+        Self(hwnd.0 as isize)
+    }
+
+    pub fn hwnd(self) -> HWND {
+        HWND(self.0 as *mut c_void)
+    }
+
+    pub fn is_valid(self) -> bool {
+        unsafe { IsWindow(self.hwnd()) }.as_bool()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowRef {
+    pub handle: WinHandle,
+    pub title: String,
+    pub exe: String,
+}
+
+impl WindowRef {
+    pub fn label(&self) -> String {
+        format!("{}  [{}]", self.title, self.exe)
+    }
+}
+
+pub fn set_dpi_aware() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE: PCWSTR = w!("FrameScale");
+
+/// True when the application is set to start with Windows.
+pub fn start_with_windows() -> bool {
+    let mut size = 0u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            RUN_VALUE,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && size > 0
+}
+
+/// Add or remove the application from the Windows startup list.
+pub fn set_start_with_windows(enable: bool) -> Result<()> {
+    if !enable {
+        let mut key = HKEY::default();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key) }
+            .ok()
+            .is_ok()
+        {
+            unsafe {
+                let _ = RegDeleteValueW(key, RUN_VALUE);
+                let _ = RegCloseKey(key);
+            }
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe()?;
+    let value = format!("\"{}\"", exe.display());
+    let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes: Vec<u8> = wide
+        .iter()
+        .flat_map(|unit| unit.to_le_bytes().to_vec())
+        .collect();
+
+    let mut key = HKEY::default();
+    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key) }
+        .ok()
+        .map_err(|e| anyhow!("cle de demarrage Windows inaccessible : {e}"))?;
+    let result = unsafe { RegSetValueExW(key, RUN_VALUE, 0, REG_SZ, Some(&bytes)) };
+    unsafe {
+        let _ = RegCloseKey(key);
+    };
+    result
+        .ok()
+        .map_err(|e| anyhow!("ecriture du demarrage Windows impossible : {e}"))
+}
+
+/// Small message window, used when the app cannot continue.
+pub fn alert(text: &str) {
+    let body: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "FrameScale".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(body.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+pub fn foreground_exe() -> Option<String> {
+    foreground_window().and_then(window_exe)
+}
+
+pub fn foreground_window() -> Option<WinHandle> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        None
+    } else {
+        Some(WinHandle::new(hwnd))
+    }
+}
+
+pub fn window_title(h: WinHandle) -> String {
+    let hwnd = h.hwnd();
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    let written = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..written.max(0) as usize])
+}
+
+pub fn window_exe(h: WinHandle) -> Option<String> {
+    let hwnd = h.hwnd();
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; MAX_PATH as usize * 4];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    let _ = unsafe { CloseHandle(process) };
+    if !ok || len == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    Some(name.to_lowercase())
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let res = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    res.is_ok() && cloaked != 0
+}
+
+fn window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok().then_some(rect)
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<WindowRef>);
+
+    if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
+        return BOOL(1);
+    }
+    let title = window_title(WinHandle::new(hwnd));
+    if title.trim().is_empty() {
+        return BOOL(1);
+    }
+    if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+        if !owner.is_invalid() {
+            return BOOL(1);
+        }
+    }
+    let rect = match window_rect(hwnd) {
+        Some(r) => r,
+        None => return BOOL(1),
+    };
+    if rect.right - rect.left < 64 || rect.bottom - rect.top < 64 {
+        return BOOL(1);
+    }
+    let exe = match window_exe(WinHandle::new(hwnd)) {
+        Some(e) => e,
+        None => return BOOL(1),
+    };
+    if exe == "framescale.exe" || exe.is_empty() {
+        return BOOL(1);
+    }
+    list.push(WindowRef {
+        handle: WinHandle::new(hwnd),
+        title,
+        exe,
+    });
+    BOOL(1)
+}
+
+pub fn list_windows() -> Vec<WindowRef> {
+    let mut list: Vec<WindowRef> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut list as *mut Vec<WindowRef> as isize));
+    }
+    list
+}
+
+pub fn monitor_rect(h: WinHandle) -> Option<RECT> {
+    let hwnd = h.hwnd();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcMonitor)
+}
+
+#[derive(Clone, Debug)]
+pub struct MonitorRef {
+    pub index: i32,
+    pub name: String,
+    pub rect: RECT,
+}
+
+impl MonitorRef {
+    pub fn label(&self) -> String {
+        format!(
+            "{} ({}x{})",
+            self.name,
+            self.rect.right - self.rect.left,
+            self.rect.bottom - self.rect.top
+        )
+    }
+}
+
+unsafe extern "system" fn monitor_proc(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<MonitorRef>);
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO)
+    };
+    if ok.as_bool() {
+        let name = String::from_utf16_lossy(&info.szDevice)
+            .trim_end_matches('\0')
+            .to_string();
+        list.push(MonitorRef {
+            index: list.len() as i32,
+            name,
+            rect: info.monitorInfo.rcMonitor,
+        });
+    }
+    BOOL(1)
+}
+
+pub fn list_monitors() -> Vec<MonitorRef> {
+    let mut list: Vec<MonitorRef> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(monitor_proc),
+            LPARAM(&mut list as *mut Vec<MonitorRef> as isize),
+        );
+    }
+    list
+}
+
+/// What AMD Software installs on this PC.
+pub struct AmdSoftware {
+    pub edition: String,
+    pub version: String,
+    pub driver: String,
+    pub install_dir: std::path::PathBuf,
+}
+
+impl AmdSoftware {
+    /// Start AMD Software, the same as a click on its shortcut.
+    pub fn open(&self) -> Result<()> {
+        let exe = self.install_dir.join("RadeonSoftware.exe");
+        if !exe.exists() {
+            return Err(anyhow!("RadeonSoftware.exe introuvable dans {}", self.install_dir.display()));
+        }
+        std::process::Command::new(exe)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| anyhow!("lancement d'AMD Software impossible : {e}"))
+    }
+}
+
+fn reg_string(root: HKEY, key: PCWSTR, value: &str) -> Option<String> {
+    let name: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut size = 0u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key,
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if status.is_err() || size < 2 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize / 2];
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key,
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr() as *mut c_void),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buffer)
+        .trim_end_matches('\0')
+        .to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Read the AMD Software installation from the registry. None when the PC has
+/// no AMD package installed.
+pub fn amd_software() -> Option<AmdSoftware> {
+    let key = w!("SOFTWARE\\AMD\\CN");
+    let driver = reg_string(HKEY_LOCAL_MACHINE, key, "DriverVersion")?;
+    let install = reg_string(HKEY_LOCAL_MACHINE, key, "InstallDir")?;
+    let adrenalin = reg_string(HKEY_LOCAL_MACHINE, key, "Adrenalin").is_some();
+    let version = reg_string(HKEY_LOCAL_MACHINE, key, "CNVersion").unwrap_or_default();
+    Some(AmdSoftware {
+        edition: if adrenalin {
+            "AMD Software: Adrenalin Edition".to_string()
+        } else {
+            "AMD Software".to_string()
+        },
+        version,
+        driver,
+        install_dir: std::path::PathBuf::from(install),
+    })
+}
+
+/// Refresh rate of the monitor that holds the given rectangle, in hertz.
+pub fn refresh_hz(rect: RECT) -> Option<u32> {
+    let point = POINT {
+        x: (rect.left + rect.right) / 2,
+        y: (rect.top + rect.bottom) / 2,
+    };
+    let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO)
+    };
+    if !ok.as_bool() {
+        return None;
+    }
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        EnumDisplaySettingsW(
+            PCWSTR(info.szDevice.as_ptr()),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+    };
+    if ok.as_bool() && mode.dmDisplayFrequency > 1 {
+        Some(mode.dmDisplayFrequency)
+    } else {
+        None
+    }
+}
+
+pub fn monitor_rect_at(index: i32) -> Option<RECT> {
+    if index < 0 {
+        return None;
+    }
+    list_monitors().get(index as usize).map(|m| m.rect)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SavedWindowState {
+    pub style: isize,
+    pub ex_style: isize,
+    pub rect: RECT,
+}
+
+/// Turn a window into a borderless popup that covers its monitor.
+pub fn enable_borderless(h: WinHandle, topmost: bool) -> Result<SavedWindowState> {
+    let hwnd = h.hwnd();
+    let monitor = monitor_rect(h).ok_or_else(|| anyhow!("moniteur de la fenetre introuvable"))?;
+    let rect = window_rect(hwnd).ok_or_else(|| anyhow!("rect de la fenetre introuvable"))?;
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if style == 0 {
+        return Err(anyhow!(
+            "impossible de lire le style de la fenetre (droits insuffisants ?)"
+        ));
+    }
+
+    let remove = WS_CAPTION.0 as isize
+        | WS_THICKFRAME.0 as isize
+        | WS_MINIMIZEBOX.0 as isize
+        | WS_MAXIMIZEBOX.0 as isize
+        | WS_SYSMENU.0 as isize
+        | WS_BORDER.0 as isize
+        | WS_DLGFRAME.0 as isize;
+    let new_style = (style & !remove) | WS_POPUP.0 as isize | WS_VISIBLE.0 as isize;
+
+    unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, new_style) };
+    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            after,
+            monitor.left,
+            monitor.top,
+            monitor.right - monitor.left,
+            monitor.bottom - monitor.top,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    }
+    .map_err(|e| anyhow!("SetWindowPos a echoue : {e}"))?;
+
+    Ok(SavedWindowState {
+        style,
+        ex_style,
+        rect,
+    })
+}
+
+pub fn restore_window(h: WinHandle, saved: SavedWindowState, topmost: bool) -> Result<()> {
+    let hwnd = h.hwnd();
+    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, saved.style);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, saved.ex_style);
+        SetWindowPos(
+            hwnd,
+            after,
+            saved.rect.left,
+            saved.rect.top,
+            saved.rect.right - saved.rect.left,
+            saved.rect.bottom - saved.rect.top,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|e| anyhow!("retour au style d'origine impossible : {e}"))
+}
+
+pub fn set_topmost(h: WinHandle, topmost: bool) {
+    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(
+            h.hwnd(),
+            after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Human readable name of a virtual key code.
+pub fn key_name(vk: u32) -> String {
+    if (0x41..=0x5A).contains(&vk) {
+        return ((vk as u8) as char).to_string();
+    }
+    if (0x30..=0x39).contains(&vk) {
+        return ((vk as u8) as char).to_string();
+    }
+    if (0x70..=0x87).contains(&vk) {
+        return format!("F{}", vk - 0x6F);
+    }
+    let name = match vk {
+        0x20 => "Space",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x1B => "Esc",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x2C => "PrintScreen",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PageUp",
+        0x22 => "PageDown",
+        0x13 => "Pause",
+        0x14 => "CapsLock",
+        _ => return format!("VK({vk:#X})"),
+    };
+    name.to_string()
+}
+
+/// Keys offered in the hotkey picker.
+pub fn hotkey_choices() -> Vec<(u32, String)> {
+    let mut list: Vec<(u32, String)> = Vec::new();
+    for vk in 0x70..=0x87u32 {
+        list.push((vk, key_name(vk)));
+    }
+    for vk in [0x53u32, 0x42, 0x46, 0x47, 0x48, 0x49, 0x4B, 0x4C, 0x4D, 0x4E, 0x50, 0x55] {
+        list.push((vk, key_name(vk)));
+    }
+    for vk in 0x30..=0x39u32 {
+        list.push((vk, key_name(vk)));
+    }
+    list
+}
