@@ -609,6 +609,9 @@ impl FrameScaleApp {
                 "• Profil par jeu : les reglages sont gardes par nom de fichier du jeu, et recharges quand tu choisis ce jeu.",
             );
             ui.label(
+                "• Voir le resultat sans jeu : lance `framescale.exe --demo`. Une fenetre de test defile, l'agrandissement s'affiche en plein ecran, et Echap ferme tout.",
+            );
+            ui.label(
                 "• Reglages par defaut : remet FSR 1, nettete 0,35 et la synchronisation verticale, sans enregistrer.",
             );
         });

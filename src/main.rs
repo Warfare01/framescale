@@ -3,6 +3,7 @@
 mod adlx;
 mod capture;
 mod d3d;
+mod demo;
 mod engine;
 mod hotkeys;
 mod overlay;
@@ -32,6 +33,15 @@ fn main() -> eframe::Result<()> {
             }
         }
         return Ok(());
+    }
+
+    // Demonstration without a game: a moving test picture, scaled by the
+    // overlay, with the counters panel on top.
+    if std::env::args().any(|arg| arg == "--demo") {
+        return demo::run().map_err(|err| {
+            eprintln!("demonstration impossible : {err:#}");
+            eframe::Error::AppCreation(Box::new(std::io::Error::other(err.to_string())))
+        });
     }
 
     // One copy only: two overlays on the same game fight each other.
