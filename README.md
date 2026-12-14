@@ -47,6 +47,25 @@ Ce que FrameScale lit : charge du GPU, temperature, frequence du coeur et freque
 
 Non branche pour l'instant : FreeSync, reglages 3D et reglages de performance. Les interfaces existent dans le meme SDK (`IDisplays.h`, `I3DSettings.h`).
 
+## Prereglages
+
+La section `Mise a l'echelle` propose huit prereglages, en un clic. Un prereglage ne touche ni la fenetre visee, ni les raccourcis, ni l'ecran, ni la carte graphique. Clique sur `Enregistrer le profil` pour le garder.
+
+| Prereglage | Filtre | Sync | Gen. | Remarque |
+|---|---|---|---|---|
+| Performance | Sharp bilinear, nettete 0.20 | non, tearing | non | Le moins de calcul |
+| AMD | CAS (AMD), nettete 0.45 | non, tearing | non | Pense FreeSync, compteurs allumes |
+| NVIDIA | NIS, nettete 0.50 | oui | non | Pense G-Sync |
+| Qualite | FSR 1, nettete 0.45 | oui | non | Meilleur rendu fixe |
+| Competitif | CAS (AMD), nettete 0.35 | non, tearing | non | Temps de reponse d'abord |
+| Petite carte | Lanczos2, nettete 0.25 | oui | non | Pour une puce integree |
+| Pixel art | Integer | oui | non | Blocs entiers, sans melange |
+| Fluidite | FSR 1, nettete 0.45 | oui | oui | Pour un jeu bloque a 30 images/s |
+| AMD + images | CAS (AMD), nettete 0.40 | non, tearing | oui | CAS et generation, pour FreeSync |
+| NVIDIA + images | NIS, nettete 0.50 | oui | oui | NVSharpen et generation, pour G-Sync |
+
+La generation d'images d'AMD et de NVIDIA (Fluid Motion Frames, Smooth Motion, DLSS 3) tourne dans le pilote et demande des vecteurs de mouvement. Ici, l'image ajoutee est un fondu entre deux images capturees, avec un garde-fou contre le dedoublement. Ce n'est pas leur algorithme.
+
 ## Installateur
 
 L'installateur se construit avec Inno Setup 6 (`installer/framescale.iss`) :

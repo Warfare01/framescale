@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::d3d;
 use crate::engine::Engine;
-use crate::settings::{self, Hotkey, ScaleMode};
+use crate::settings::{self, Hotkey, Preset, ScaleMode};
 use crate::win::{self, WindowRef};
 
 pub struct FrameScaleApp {
@@ -129,6 +129,18 @@ impl FrameScaleApp {
         let adapters = self.adapters.clone();
         let profile = &mut self.engine.profile;
 
+        ui.label("Prereglage")
+            .on_hover_text("Un reglage pret a l'emploi. Il garde ta fenetre, tes raccourcis, ton ecran et ta carte.");
+        ui.horizontal_wrapped(|ui| {
+            for preset in Preset::ALL {
+                if ui.small_button(preset.label()).on_hover_text(preset.help()).clicked() {
+                    preset.apply(profile);
+                }
+            }
+        });
+        ui.small("Clique sur Enregistrer le profil pour garder un prereglage.");
+        ui.add_space(4.0);
+
         ui.horizontal(|ui| {
             ui.label("Methode")
                 .on_hover_text("Facon d'agrandir l'image du jeu.");
@@ -166,6 +178,9 @@ impl FrameScaleApp {
         if profile.frame_gen {
             ui.label(
                 "Fondu pour l'instant, pas de modele. Baisse la frequence du jeu un peu sous la moitie de l'ecran.",
+            );
+            ui.small(
+                "AMD Fluid Motion Frames et NVIDIA Smooth Motion font la meme chose dans le pilote, avec leurs propres algorithmes. Ici c'est un fondu, pas le leur.",
             );
         }
         ui.checkbox(

@@ -142,6 +142,191 @@ impl Hotkey {
     }
 }
 
+/// A ready-made set of settings, as a starting point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Performance,
+    Amd,
+    Nvidia,
+    Quality,
+    Competitive,
+    Small,
+    PixelArt,
+    Smooth,
+    AmdFrameGen,
+    NvidiaFrameGen,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 10] = [
+        Preset::Performance,
+        Preset::Amd,
+        Preset::Nvidia,
+        Preset::Quality,
+        Preset::Competitive,
+        Preset::Small,
+        Preset::PixelArt,
+        Preset::Smooth,
+        Preset::AmdFrameGen,
+        Preset::NvidiaFrameGen,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Performance => "Performance",
+            Preset::Amd => "AMD",
+            Preset::Nvidia => "NVIDIA",
+            Preset::Quality => "Qualite",
+            Preset::Competitive => "Competitif",
+            Preset::Small => "Petite carte",
+            Preset::PixelArt => "Pixel art",
+            Preset::Smooth => "Fluidite",
+            Preset::AmdFrameGen => "AMD + images",
+            Preset::NvidiaFrameGen => "NVIDIA + images",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Preset::Performance => {
+                "Le filtre le plus leger, sans synchronisation verticale. Pour une carte faible ou une haute frequence."
+            }
+            Preset::Amd => {
+                "Affutage CAS d'AMD, accorde avec FreeSync : pas d'attente de l'ecran, panneau des compteurs allume."
+            }
+            Preset::Nvidia => {
+                "Affutage NVSharpen de NVIDIA, avec synchronisation verticale. Bon choix avec G-Sync."
+            }
+            Preset::Quality => {
+                "FSR 1 d'AMD : le meilleur rendu sur une image fixe. Demande un peu plus de calcul."
+            }
+            Preset::Competitive => {
+                "Priorite au temps de reponse : pas de synchronisation, pas d'image ajoutee, compteurs allumes."
+            }
+            Preset::Small => {
+                "Pour une puce graphique integree : un seul passage, reglage doux, pas de compteurs."
+            }
+            Preset::PixelArt => {
+                "Pour la 2D et le pixel art : blocs entiers, aucun melange, aucun affutage."
+            }
+            Preset::Smooth => {
+                "Pour un jeu bloque a 30 images/s : ajoute une image entre deux images et affiche les compteurs."
+            }
+            Preset::AmdFrameGen => {
+                "CAS d'AMD plus generation d'images. Pas de synchronisation verticale, donc pas d'attente de l'ecran : FreeSync suit tout seul."
+            }
+            Preset::NvidiaFrameGen => {
+                "NVSharpen de NVIDIA plus generation d'images, avec synchronisation verticale. Pour une carte NVIDIA avec G-Sync."
+            }
+        }
+    }
+
+    /// Apply the preset on the current profile. The chosen window, the hotkeys,
+    /// the screen and the GPU stay as they are.
+    pub fn apply(self, profile: &mut Profile) {
+        let (mode, sharpness, vsync, tearing, frame_gen, aspect, stats) = match self {
+            Preset::Performance => (
+                ScaleMode::SharpBilinear,
+                0.20,
+                false,
+                true,
+                false,
+                AspectMode::Stretch,
+                false,
+            ),
+            Preset::Amd => (
+                ScaleMode::Cas,
+                0.45,
+                false,
+                true,
+                false,
+                AspectMode::Aspect,
+                true,
+            ),
+            Preset::Nvidia => (
+                ScaleMode::Nis,
+                0.50,
+                true,
+                false,
+                false,
+                AspectMode::Aspect,
+                false,
+            ),
+            Preset::Quality => (
+                ScaleMode::Fsr1,
+                0.45,
+                true,
+                false,
+                false,
+                AspectMode::Aspect,
+                false,
+            ),
+            Preset::Competitive => (
+                ScaleMode::Cas,
+                0.35,
+                false,
+                true,
+                false,
+                AspectMode::Stretch,
+                true,
+            ),
+            Preset::Small => (
+                ScaleMode::Lanczos,
+                0.25,
+                true,
+                false,
+                false,
+                AspectMode::Aspect,
+                false,
+            ),
+            Preset::PixelArt => (
+                ScaleMode::Integer,
+                0.0,
+                true,
+                false,
+                false,
+                AspectMode::Aspect,
+                false,
+            ),
+            Preset::Smooth => (
+                ScaleMode::Fsr1,
+                0.45,
+                true,
+                false,
+                true,
+                AspectMode::Aspect,
+                true,
+            ),
+            Preset::AmdFrameGen => (
+                ScaleMode::Cas,
+                0.40,
+                false,
+                true,
+                true,
+                AspectMode::Aspect,
+                true,
+            ),
+            Preset::NvidiaFrameGen => (
+                ScaleMode::Nis,
+                0.50,
+                true,
+                false,
+                true,
+                AspectMode::Aspect,
+                false,
+            ),
+        };
+        profile.mode = mode;
+        profile.sharpness = sharpness;
+        profile.vsync = vsync;
+        profile.allow_tearing = tearing;
+        profile.frame_gen = frame_gen;
+        profile.aspect = aspect;
+        profile.show_stats = stats;
+        profile.topmost = true;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {

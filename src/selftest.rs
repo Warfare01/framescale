@@ -129,11 +129,64 @@ pub fn run() -> Result<String> {
     let blend_line = blend_smoke(&device, &mut scaler, &source)?;
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
+    let preset_line = presets_check()?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{preset_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
+    ))
+}
+
+/// Every preset must keep the game and the hotkeys, stay in range, and differ
+/// from the other presets.
+fn presets_check() -> Result<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for preset in crate::settings::Preset::ALL {
+        let mut profile = Profile {
+            exe: "game.exe".to_string(),
+            ..Profile::default()
+        };
+        preset.apply(&mut profile);
+        if profile.exe != "game.exe" {
+            return Err(anyhow!(
+                "le prereglage {} a change le jeu vise",
+                preset.label()
+            ));
+        }
+        if !(0.0..=1.0).contains(&profile.sharpness) {
+            return Err(anyhow!(
+                "le prereglage {} sort de la plage de nettete",
+                preset.label()
+            ));
+        }
+        if !profile.mode.needs_sharpness() && profile.sharpness != 0.0 {
+            return Err(anyhow!(
+                "le prereglage {} demande une nettete sur le mode entier",
+                preset.label()
+            ));
+        }
+        let key = format!(
+            "{}|{:.2}|{}|{}|{}|{}|{}",
+            profile.mode.label(),
+            profile.sharpness,
+            profile.vsync,
+            profile.allow_tearing,
+            profile.frame_gen,
+            profile.aspect.label(),
+            profile.show_stats
+        );
+        if seen.contains(&key) {
+            return Err(anyhow!(
+                "deux prereglages donnent le meme resultat ({})",
+                preset.label()
+            ));
+        }
+        seen.push(key);
+    }
+    Ok(format!(
+        "prereglages : {} essais, tous differents et dans les plages",
+        seen.len()
     ))
 }
 
