@@ -6,7 +6,7 @@ A chaque ajout ou modification : faire un commit et un `git push` sur `main` du 
 `Warfare01/framescale`. Ne jamais laisser de travail dans le dossier sans le pousser.
 
 Meme regle pour les fichiers joints a la release : quand l'installateur ou l'exe change,
-remplacer l'ancien fichier joint de la release en cours (`v0.1.4`).
+remplacer l'ancien fichier joint de la release en cours (`v0.1.5`).
 
 ## Langue
 

@@ -23,8 +23,11 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
-/// One second of capture timestamps, in 100 ns ticks.
-const RATE_TICKS: i64 = 10_000_000;
+/// 100 ns ticks in one second.
+const TICKS_PER_SEC: i64 = 10_000_000;
+/// Half a second of capture timestamps, in the same ticks. Short enough to
+/// show a dip, long enough not to flicker.
+const RATE_TICKS: i64 = TICKS_PER_SEC / 2;
 /// After this long without a frame, the game is not drawing: the rate is 0.
 const QUIET: Duration = Duration::from_millis(400);
 
@@ -117,7 +120,7 @@ impl WindowCapture {
         }
         let first = *self.stamps.front().expect("premier horodatage");
         let last = *self.stamps.back().expect("dernier horodatage");
-        let span = (last - first) as f32 / RATE_TICKS as f32;
+        let span = (last - first) as f32 / TICKS_PER_SEC as f32;
         if span <= 0.0 {
             return 0.0;
         }

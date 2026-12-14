@@ -39,7 +39,7 @@ use crate::win::{self, WinHandle};
 
 /// The counters read the timestamps of the frames themselves, over the last
 /// second. Nothing is guessed from the screen refresh rate.
-const RATE_WINDOW: Duration = Duration::from_secs(1);
+const RATE_WINDOW: Duration = Duration::from_millis(500);
 
 /// Size of the counter panel, in pixels.
 const PANEL_W: i32 = 424;
@@ -725,6 +725,172 @@ pub fn stats_smoke() -> Result<String> {
     }
 }
 
+/// Our own copy of the newest game frame, drawn from while the capture thread
+/// keeps reading the next one.
+struct ReadTarget {
+    size: (u32, u32),
+    texture: ID3D11Texture2D,
+    srv: ID3D11ShaderResourceView,
+}
+
+impl ReadTarget {
+    fn new(device: &ID3D11Device, size: (u32, u32)) -> Result<Self> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+        let texture = texture.ok_or_else(|| anyhow!("texture de lecture non creee"))?;
+        let resource: ID3D11Resource = texture.cast()?;
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        unsafe { device.CreateShaderResourceView(&resource, None, Some(&mut srv)) }?;
+        Ok(Self {
+            size,
+            texture,
+            srv: srv.ok_or_else(|| anyhow!("vue de lecture non creee"))?,
+        })
+    }
+}
+
+/// State the capture thread shares with the drawing thread.
+#[derive(Default)]
+struct FeedState {
+    texture: Option<ID3D11Texture2D>,
+    size: (u32, u32),
+    fps: f32,
+    frames: u64,
+    fresh: bool,
+    error: Option<String>,
+}
+
+/// Reads the game frames on its own thread. The drawing loop takes one second
+/// or more per frame on a slow filter, and the game rate must not depend on it.
+struct CaptureFeed {
+    halt: Arc<AtomicBool>,
+    state: Arc<Mutex<FeedState>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl CaptureFeed {
+    fn start(device: &Device, target: WinHandle) -> Result<Self> {
+        let halt = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(Mutex::new(FeedState::default()));
+        let thread_halt = halt.clone();
+        let thread_state = state.clone();
+        let thread_device = device.device.clone();
+        let thread_ctx = device.ctx.clone();
+        let join = std::thread::Builder::new()
+            .name("framescale-capture".into())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let mut capture = match WindowCapture::new(&thread_device, target.hwnd()) {
+                    Ok(capture) => capture,
+                    Err(err) => {
+                        let text = format!("{err:#}");
+                        crate::settings::log(&format!("capture : {text}"));
+                        if let Ok(mut st) = thread_state.lock() {
+                            st.error = Some(text);
+                        }
+                        return;
+                    }
+                };
+                while !thread_halt.load(Ordering::SeqCst) {
+                    match capture.update(&thread_device, &thread_ctx) {
+                        Ok(true) => {
+                            if let Ok(mut st) = thread_state.lock() {
+                                st.texture = capture.texture().cloned();
+                                st.size = capture.size();
+                                st.fps = capture.fps();
+                                st.frames += 1;
+                                st.fresh = true;
+                            }
+                        }
+                        Ok(false) => std::thread::sleep(Duration::from_millis(1)),
+                        Err(err) => {
+                            let text = format!("{err:#}");
+                            crate::settings::log(&format!("capture : {text}"));
+                            if let Ok(mut st) = thread_state.lock() {
+                                st.error = Some(text);
+                            }
+                            return;
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            halt,
+            state,
+            join: Some(join),
+        })
+    }
+
+    /// Game frame rate, measured by the capture thread alone.
+    fn fps(&self) -> f32 {
+        self.state.lock().map(|st| st.fps).unwrap_or(0.0)
+    }
+
+    /// Copy the waiting frame into `slot`. None when no new frame is ready.
+    fn take(
+        &self,
+        device: &Device,
+        slot: &mut Option<ReadTarget>,
+    ) -> Result<Option<(u32, u32, f32)>> {
+        let mut st = self
+            .state
+            .lock()
+            .map_err(|_| anyhow!("etat de capture perdu"))?;
+        if let Some(err) = &st.error {
+            return Err(anyhow!(err.clone()));
+        }
+        if !st.fresh {
+            return Ok(None);
+        }
+        st.fresh = false;
+        let (Some(source), size, fps) = (st.texture.clone(), st.size, st.fps) else {
+            return Ok(None);
+        };
+        if size.0 == 0 || size.1 == 0 {
+            return Ok(None);
+        }
+        if slot.as_ref().map(|s| s.size) != Some(size) {
+            *slot = Some(ReadTarget::new(&device.device, size)?);
+        }
+        let target = slot.as_ref().expect("cible de lecture");
+        let source_resource: ID3D11Resource = source.cast()?;
+        let target_resource: ID3D11Resource = target.texture.cast()?;
+        // The lock stays until the copy is queued: the capture thread must not
+        // overwrite the frame under our feet.
+        unsafe { device.ctx.CopyResource(&target_resource, &source_resource) };
+        Ok(Some((size.0, size.1, fps)))
+    }
+
+    fn stop(&mut self) {
+        self.halt.store(true, Ordering::SeqCst);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for CaptureFeed {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn run(
     target: WinHandle,
     monitor: windows::Win32::Foundation::RECT,
@@ -808,7 +974,11 @@ fn run(
             height,
             profile.allow_tearing,
         )?;
-        let mut capture = WindowCapture::new(&device.device, target.hwnd())?;
+        // The game frames are read on their own thread: a slow filter must not
+        // change the game rate.
+        let mut feed = CaptureFeed::start(&device, target)?;
+        let mut frame_slot: Option<ReadTarget> = None;
+        let mut src_size = (0u32, 0u32);
         let mut stats = match StatsWindow::create(monitor) {
             Ok(window) => Some(window),
             Err(err) => {
@@ -887,14 +1057,17 @@ fn run(
                 last_front = Instant::now();
             }
 
-            let fresh = capture.update(&device.device, &device.ctx)?;
+            let fresh = feed.take(&device, &mut frame_slot)?;
+            if let Some((width, height, _)) = fresh {
+                src_size = (width, height);
+            }
 
             // The screen shows so many frames per second at most. When the
             // game is already faster, a second generated frame cannot appear:
             // keep it off, or the loop waits for nothing and the game's rate
             // reads low.
             if profile.frame_gen {
-                let base_now = capture.fps();
+                let base_now = feed.fps();
                 if doubling && base_now > hz as f32 * 0.95 {
                     doubling = false;
                 } else if !doubling && base_now > hz as f32 * 0.1 && base_now < hz as f32 * 0.55 {
@@ -902,9 +1075,8 @@ fn run(
                 }
             }
 
-            if fresh && Instant::now() >= next_present {
+            if fresh.is_some() && Instant::now() >= next_present {
                 last_frame = Instant::now();
-                let src_size = capture.size();
                 // Wait for the screen only when the game stays under it. Above
                 // that, the wait would stop the capture and hide the real rate.
                 let wait = profile.vsync && doubling;
@@ -923,8 +1095,9 @@ fn run(
                         scaler.blend(
                             &device.ctx,
                             &buffers.previous_srv,
-                            capture
-                                .srv()
+                            frame_slot
+                                .as_ref()
+                                .map(|slot| &slot.srv)
                                 .ok_or_else(|| anyhow!("vue de capture absente"))?,
                             &buffers.blend_rtv,
                             src_size,
@@ -947,8 +1120,9 @@ fn run(
                         }
                     }
 
-                    let current = capture
-                        .srv()
+                    let current = frame_slot
+                        .as_ref()
+                        .map(|slot| &slot.srv)
                         .ok_or_else(|| anyhow!("vue de capture absente"))?;
                     let request = DrawRequest {
                         src: current,
@@ -965,7 +1139,7 @@ fn run(
 
                     // The copy is only useful for the next generated frame.
                     if doubling {
-                        if let Some(texture) = capture.texture() {
+                        if let Some(texture) = frame_slot.as_ref().map(|slot| &slot.texture) {
                             let source: ID3D11Resource = texture.cast()?;
                             let previous: ID3D11Resource = buffers.previous.cast()?;
                             unsafe { device.ctx.CopyResource(&previous, &source) };
@@ -980,8 +1154,9 @@ fn run(
                         pair = None;
                         have_previous = false;
                     }
-                    let current = capture
-                        .srv()
+                    let current = frame_slot
+                        .as_ref()
+                        .map(|slot| &slot.srv)
                         .ok_or_else(|| anyhow!("vue de capture absente"))?;
                     let request = DrawRequest {
                         src: current,
@@ -1016,13 +1191,13 @@ fn run(
             } else {
                 // Nothing to show yet: give the CPU back, but keep reading the
                 // capture so no game frame is lost.
-                std::thread::sleep(Duration::from_millis(if fresh { 1 } else { 2 }));
+                std::thread::sleep(Duration::from_millis(if fresh.is_some() { 1 } else { 2 }));
             }
 
             if last_report.elapsed() >= Duration::from_millis(250) {
-                // The game rate comes from the capture timestamps. Neither the
+                // The game rate comes from the capture thread. Neither the
                 // vertical sync nor our own drawing can change it.
-                let base_fps = capture.fps();
+                let base_fps = feed.fps();
                 let generated_fps = rate(&gen_times);
                 let total_fps = base_fps + generated_fps;
                 let frame_ms = if total_fps > 0.1 {
@@ -1037,7 +1212,7 @@ fn run(
                     st.frame_ms = frame_ms;
                 }
                 if let Some(window) = stats.as_ref() {
-                    let size = capture.size();
+                    let size = src_size;
                     window.update(PanelMetrics {
                         base: base_fps,
                         generated: generated_fps,
@@ -1061,6 +1236,7 @@ fn run(
                 last_report = Instant::now();
             }
         }
+        feed.stop();
         if let Some(window) = &stats {
             window.destroy();
         }

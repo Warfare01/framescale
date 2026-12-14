@@ -186,6 +186,11 @@ impl Device {
         .map_err(|e| anyhow!("creation du peripherique GPU impossible : {e}"))?;
         let device = device.ok_or_else(|| anyhow!("GPU introuvable"))?;
         let ctx = context.ok_or_else(|| anyhow!("contexte GPU introuvable"))?;
+        // The capture thread and the drawing thread share this device. Windows
+        // then guards the calls itself instead of our own lock.
+        if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
+            let _ = unsafe { multithread.SetMultithreadProtected(true) };
+        }
         Ok(Self { device, ctx })
     }
 }
