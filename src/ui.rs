@@ -678,7 +678,7 @@ impl FrameScaleApp {
                 "• Enregistrer ce preset : garde tes reglages d'image sous un nom, dans le meme fichier que les profils. Supprimer ce preset les retire.",
             );
             ui.label(
-                "• Premier plan : l'image agrandie et les compteurs se remettent devant les autres fenetres chaque seconde, meme si le jeu change le sien.",
+                "• Premier plan : l'image agrandie et les compteurs se remettent devant les autres fenetres, meme si le jeu change le sien. La souris et le clavier traversent l'image et le panneau : le jeu les garde.",
             );
             ui.label(
                 "• Synchronisation verticale : pas d'image dechiree, un peu plus de latence.",

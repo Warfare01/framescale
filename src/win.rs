@@ -600,6 +600,12 @@ pub fn restore_window(h: WinHandle, saved: SavedWindowState, topmost: bool) -> R
 }
 
 pub fn set_topmost(h: WinHandle, topmost: bool) {
+    // Asking again for the level it already has moves the window in front on
+    // every call, and the panel blinks. Only change it when it differs.
+    let style = unsafe { GetWindowLongPtrW(h.hwnd(), GWL_EXSTYLE) } as u32;
+    if ((style & WS_EX_TOPMOST.0) != 0) == topmost {
+        return;
+    }
     let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
     unsafe {
         let _ = SetWindowPos(

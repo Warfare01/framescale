@@ -528,7 +528,11 @@ impl StatsWindow {
         let y = monitor.top + 24;
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_LAYERED,
                 class_name,
                 w!("FrameScale stats"),
                 WS_POPUP,
@@ -543,6 +547,11 @@ impl StatsWindow {
             )
         }
         .map_err(|e| anyhow!("fenetre des compteurs impossible : {e}"))?;
+
+        unsafe {
+            // Full alpha, like the picture window: only the hits pass through.
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        }
 
         // Rounded corners, like the cards of the main window. The system owns
         // the region after this call.
@@ -635,7 +644,6 @@ impl StatsWindow {
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
-        self.keep_on_top();
     }
 
     fn destroy(&self) {
@@ -740,8 +748,12 @@ fn run(
     };
     unsafe { RegisterClassW(&class) };
 
+    // WS_EX_LAYERED with WS_EX_TRANSPARENT lets the mouse go through the
+    // picture, to the game window behind it. The game keeps the keyboard.
     let ex_style = WS_EX_TOOLWINDOW
         | WS_EX_NOACTIVATE
+        | WS_EX_TRANSPARENT
+        | WS_EX_LAYERED
         | if profile.topmost {
             WS_EX_TOPMOST
         } else {
@@ -766,6 +778,9 @@ fn run(
     .map_err(|e| anyhow!("creation de la fenetre overlay impossible : {e}"))?;
     window_slot.store(hwnd.0 as isize, Ordering::SeqCst);
     unsafe {
+        // Full alpha: the picture stays opaque. The layered flag is only there
+        // so the mouse passes through.
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 
