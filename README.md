@@ -68,14 +68,26 @@ La generation d'images d'AMD et de NVIDIA (Fluid Motion Frames, Smooth Motion, D
 
 ## Installateur
 
-L'installateur se construit avec Inno Setup 6 (`installer/framescale.iss`) :
+L'installateur se construit avec NSIS 3 (`installer/framescale.nsi`) :
 
 ```
 cargo build --release
-"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\framescale.iss
+"C:\Program Files (x86)\NSIS\makensis.exe" installer\framescale.nsi
 ```
 
-Resultat : `installer/FrameScale-Setup.exe`. Il copie l'application et le README, ajoute une entree au menu Demarrer et une desinstallation qui enleve l'application. Les profils de `%APPDATA%\FrameScale` restent en place apres la desinstallation.
+Resultat : `installer/FrameScale-Setup.exe` (environ 1,9 Mo).
+
+Il laisse choisir le dossier d'installation : la page `Dossier de destination` s'affiche toujours. Il propose aussi la licence, le raccourci de bureau, le menu Demarrer, et une desinstallation propre.
+
+Installation sans fenetre, dans un dossier choisi :
+
+```
+FrameScale-Setup.exe /S /D=C:\Games\FrameScale
+```
+
+Desinstallation sans fenetre : `"C:\Games\FrameScale\Uninstall.exe" /S`.
+
+Les profils de `%APPDATA%\FrameScale` restent en place apres la desinstallation.
 
 ## Construire et lancer
 
