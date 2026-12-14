@@ -50,7 +50,21 @@ foreach ($size in $sizes) {
     for ($y = $size - 1; $y -ge 0; $y--) {    # rows go bottom-up
         $w.Write($pixels, $y * $stride, $size * 4)
     }
+    # 1 bit per pixel, 1 = see-through. The window shell uses this mask for
+    # the small shortcut icons, even when the bitmap already has alpha.
+    # Without it the corners come out white.
     $mask = New-Object byte[] ($maskStride * $size)
+    for ($m = 0; $m -lt $size; $m++) {
+        $y = $size - 1 - $m
+        $rowSrc = $y * $stride
+        $rowMask = $m * $maskStride
+        for ($x = 0; $x -lt $size; $x++) {
+            if ($pixels[$rowSrc + $x * 4 + 3] -lt 128) {
+                $byte = [int][Math]::Floor($x / 8)
+                $mask[$rowMask + $byte] = $mask[$rowMask + $byte] -bor (0x80 -shr ($x % 8))
+            }
+        }
+    }
     $w.Write($mask)
     $w.Flush()
     $bytes = $buffer.ToArray()
