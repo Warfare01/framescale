@@ -78,6 +78,14 @@ Pour le refaire apres avoir change l'image source :
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1
 ```
 
+L'icone et la version sont aussi gravees dans `framescale.exe` : `build.rs` compile `res/framescale.rc` avec `rc.exe` du Windows SDK. Le raccourci de bureau, la barre des taches et l'explorateur affichent donc le logo. Si `rc.exe` manque, la compilation continue avec l'icone par defaut.
+
+Pour controler le resultat :
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\check-exe.ps1
+```
+
 ## Installateur
 
 L'installateur se construit avec NSIS 3 (`installer/framescale.nsi`) :

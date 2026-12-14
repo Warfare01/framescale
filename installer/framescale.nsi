@@ -58,12 +58,13 @@ Section "Application" SecApp
     File "..\target\release\${EXE}"
     File "..\README.md"
     File "..\LICENSE"
+    File "..\assets\framescale.ico"
 
     WriteRegStr HKCU "Software\FrameScale" "InstallDir" "$INSTDIR"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
     CreateDirectory "$SMPROGRAMS\${APP}"
-    CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\${EXE}"
+    CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\framescale.ico" 0
     CreateShortcut "$SMPROGRAMS\${APP}\Desinstaller ${APP}.lnk" "$INSTDIR\Uninstall.exe"
 
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}" "DisplayName" "${APP}"
@@ -82,7 +83,7 @@ Section "Application" SecApp
 SectionEnd
 
 Section "Raccourci sur le Bureau" SecDesktop
-    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\framescale.ico" 0
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
@@ -103,6 +104,7 @@ Section "Uninstall"
     Delete "$INSTDIR\${EXE}"
     Delete "$INSTDIR\README.md"
     Delete "$INSTDIR\LICENSE"
+    Delete "$INSTDIR\framescale.ico"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
 
