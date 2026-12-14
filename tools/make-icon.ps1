@@ -25,6 +25,21 @@ foreach ($size in $sizes) {
     $g.DrawImage($source, 0, 0, $size, $size)
     $g.Dispose()
 
+    # A light fringe on the edge shows as a white outline on the desktop. Pull
+    # the edge colour toward the dark of the logo, in proportion to the alpha.
+    for ($y = 0; $y -lt $size; $y++) {
+        for ($x = 0; $x -lt $size; $x++) {
+            $p = $bmp.GetPixel($x, $y)
+            if ($p.A -gt 0 -and $p.A -lt 250 -and ($p.R -gt 150 -or $p.G -gt 150 -or $p.B -gt 150)) {
+                $k = (255 - $p.A) / 255.0
+                $red = [int]($p.R * (1 - $k) + 14 * $k)
+                $green = [int]($p.G * (1 - $k) + 18 * $k)
+                $blue = [int]($p.B * (1 - $k) + 36 * $k)
+                $bmp.SetPixel($x, $y, [System.Drawing.Color]::FromArgb($p.A, $red, $green, $blue))
+            }
+        }
+    }
+
     $rect = New-Object System.Drawing.Rectangle(0, 0, $size, $size)
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $pixels = New-Object byte[] ($data.Stride * $size)

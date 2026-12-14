@@ -183,6 +183,13 @@ impl Overlay {
     }
 
     pub fn stop(&mut self) {
+        // Hide the picture first. If the drawing thread is busy, the wait for it
+        // below could last; the user must get the desktop back at once.
+        if let Some(window) = self.window() {
+            unsafe {
+                let _ = ShowWindow(window.hwnd(), SW_HIDE);
+            }
+        }
         self.stop.store(true, Ordering::SeqCst);
         if let Some(join) = self.join.take() {
             let _ = join.join();
@@ -808,6 +815,10 @@ fn run(
         // The image and the panel go back in front every second, even when the
         // game moves its own window.
         let mut last_front = Instant::now();
+        // When the game hides its window to quit, no new frame comes. The
+        // overlay stops after this delay instead of freezing the screen.
+        let mut last_frame = Instant::now();
+        const GONE_DELAY: Duration = Duration::from_secs(2);
         // Timestamps of the frames themselves, one second deep.
         let mut capture_times: VecDeque<Instant> = VecDeque::new();
         let mut present_times: VecDeque<Instant> = VecDeque::new();
@@ -826,7 +837,12 @@ fn run(
                 }
             }
             if !target.is_valid() {
+                crate::settings::log("overlay : la fenetre du jeu a ete fermee");
                 return Err(anyhow!("la fenetre cible a ete fermee"));
+            }
+            if last_frame.elapsed() > GONE_DELAY && !win::is_shown(target.hwnd()) {
+                crate::settings::log("overlay : le jeu n'est plus affiche, arret");
+                return Err(anyhow!("le jeu n'est plus affiche"));
             }
 
             let profile = live.lock().map(|p| p.clone()).unwrap_or_default();
@@ -864,6 +880,7 @@ fn run(
 
             let fresh = capture.update(&device.device, &device.ctx)?;
             if fresh {
+                last_frame = Instant::now();
                 let src_size = capture.size();
                 capture_times.push_back(Instant::now());
                 trim(&mut capture_times, RATE_WINDOW);
@@ -1010,6 +1027,8 @@ fn run(
 
     window_slot.store(0, Ordering::SeqCst);
     unsafe {
+        // Never leave the last picture on the screen.
+        let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = DestroyWindow(hwnd);
         let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
     }

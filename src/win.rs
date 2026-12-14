@@ -599,6 +599,22 @@ pub fn restore_window(h: WinHandle, saved: SavedWindowState, topmost: bool) -> R
     .map_err(|e| anyhow!("retour au style d'origine impossible : {e}"))
 }
 
+/// True when the window is on screen: not hidden, not minimized, not empty.
+/// A game that quits keeps its window for a moment, hidden: the overlay must
+/// then stop, or the desktop stays covered by the last picture.
+pub fn is_shown(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+        rc.right > 0 && rc.bottom > 0
+    }
+}
+
 pub fn set_topmost(h: WinHandle, topmost: bool) {
     // Asking again for the level it already has moves the window in front on
     // every call, and the panel blinks. Only change it when it differs.

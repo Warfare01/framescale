@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HMENU,
     FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage,
     UnregisterClassW, MSG, PM_REMOVE,
-    SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -663,7 +663,20 @@ fn stats_toggle_smoke() -> Result<String> {
         let shown = panel_visible();
         // The numbers must come from the frames that really ran.
         let status = overlay.status();
+
+        // A game that quits hides its window and sends no more frames. The
+        // overlay must stop by itself, or the screen stays frozen.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        pump(hwnd, 3200);
+        let still_running = overlay.is_running();
         overlay.stop();
+        if still_running {
+            return Err(anyhow!(
+                "l'overlay reste allume quand le jeu masque sa fenetre"
+            ));
+        }
         if !shown {
             return Err(anyhow!("le panneau reste cache apres la demande"));
         }
@@ -675,7 +688,7 @@ fn stats_toggle_smoke() -> Result<String> {
             ));
         }
         Ok(format!(
-            "compteurs : panneau cache, puis affiche ; {:.0} i/s mesurees, {:.1} ms par image",
+            "compteurs : panneau cache, puis affiche ; {:.0} i/s mesurees, {:.1} ms par image ; arret quand le jeu se ferme",
             status.base_fps, status.frame_ms
         ))
     })();

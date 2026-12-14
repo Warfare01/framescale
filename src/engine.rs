@@ -217,6 +217,17 @@ impl Engine {
     }
 
     pub fn poll(&mut self) {
+        // The overlay stops by itself when the game closes or hides its window.
+        // Take the news here, so the picture and the panel leave for good.
+        if self.overlay.is_some() && !self.is_running() {
+            let error = self.status().and_then(|status| status.error);
+            self.stop();
+            self.message = match error {
+                Some(err) => format!("Mise a l'echelle arretee : {err}"),
+                None => "Mise a l'echelle arretee.".to_string(),
+            };
+        }
+
         let mut actions = Vec::new();
         if let Some(rx) = &self.hotkey_rx {
             while let Ok(action) = rx.try_recv() {

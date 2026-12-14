@@ -10,7 +10,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !define APP "FrameScale"
-!define VERSION "0.1.1"
+!define VERSION "0.1.2"
 !define PUBLISHER "FrameScale"
 !define EXE "framescale.exe"
 
@@ -25,7 +25,7 @@ ShowUnInstDetails show
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-VIProductVersion "0.1.1.0"
+VIProductVersion "0.1.2.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "Installateur de ${APP}"
@@ -64,7 +64,7 @@ Section "Application" SecApp
     WriteUninstaller "$INSTDIR\Uninstall.exe"
 
     CreateDirectory "$SMPROGRAMS\${APP}"
-    CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\framescale.ico" 0
+    CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
     CreateShortcut "$SMPROGRAMS\${APP}\Desinstaller ${APP}.lnk" "$INSTDIR\Uninstall.exe"
 
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}" "DisplayName" "${APP}"
@@ -83,7 +83,10 @@ Section "Application" SecApp
 SectionEnd
 
 Section "Raccourci sur le Bureau" SecDesktop
-    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\framescale.ico" 0
+    ; The icon comes from the program itself, like most installers do. A
+    ; separate .ico file can go missing, and the shortcut then shows the blank
+    ; page icon.
+    CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
