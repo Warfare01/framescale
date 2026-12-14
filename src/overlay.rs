@@ -23,7 +23,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
     CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetDC, GetPixel, InvalidateRect, Polyline, ReleaseDC, SelectObject, SetBkMode,
+    FillRect, GetDC, GetPixel, InvalidateRect, Polygon, Polyline, ReleaseDC, SelectObject, SetBkMode,
     SetTextColor, SetWindowRgn, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_LEFT,
     DT_NOPREFIX, DT_RIGHT, DT_TOP, FF_MODERN, FIXED_PITCH,
     HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -40,6 +40,19 @@ use crate::win::{self, WinHandle};
 /// The counters read the timestamps of the frames themselves, over the last
 /// second. Nothing is guessed from the screen refresh rate.
 const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Size of the counter panel, in pixels.
+const PANEL_W: i32 = 424;
+const PANEL_H: i32 = 268;
+
+/// Colours of the panel, in COLORREF order (0x00BBGGRR), the same family as
+/// the settings window.
+const PANEL_BG: u32 = 0x0018_120E; // #0E1218
+const PANEL_MINT: u32 = 0x00B7_E76E; // #6EE7B7
+const PANEL_TEXT: u32 = 0x00F3_EDE8; // #E8EDF3
+const PANEL_LABEL: u32 = 0x00B2_A196; // #96A1B2
+const PANEL_EDGE: u32 = 0x0037_2C25; // #252C37
+const PANEL_CHART: u32 = 0x0033_2B18; // #182B33
 
 /// Frames per second from a count of frames and the time they really took.
 pub fn fps_from_gaps(frames: usize, span_secs: f32) -> f32 {
@@ -257,12 +270,28 @@ impl PairBuffers {
 /// What the in-game panel shows. It lives in a static because the window
 /// procedure paints it, and the overlay thread fills it.
 struct HudData {
+    fps: f32,
+    frame_ms: f32,
     rows: [(String, String); 3],
     footer: String,
     history: Vec<f32>,
+    /// Preset in use, shown on the right of the header.
+    preset: String,
+}
+
+/// What the panel shows at one moment.
+struct PanelMetrics {
+    base: f32,
+    generated: f32,
+    total: f32,
+    frame_ms: f32,
+    hz: u32,
+    preset: String,
+    footer: String,
 }
 
 static HUD: Mutex<Option<HudData>> = Mutex::new(None);
+static STATS_BIG_FONT: Mutex<Option<isize>> = Mutex::new(None);
 static STATS_FONT: Mutex<Option<isize>> = Mutex::new(None);
 static STATS_FONT_SMALL: Mutex<Option<isize>> = Mutex::new(None);
 
@@ -277,23 +306,25 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 let mem = CreateCompatibleDC(hdc);
                 let bitmap = CreateCompatibleBitmap(hdc, rc.right.max(1), rc.bottom.max(1));
                 let old = SelectObject(mem, HGDIOBJ(bitmap.0));
-                let brush = CreateSolidBrush(COLORREF(0x001C_1D21));
+                let brush = CreateSolidBrush(COLORREF(PANEL_BG));
                 FillRect(mem, &rc, brush);
                 let _ = DeleteObject(HGDIOBJ(brush.0));
                 let _ = SetBkMode(mem, TRANSPARENT);
 
-                // Thin colour bar on the left, so the panel is easy to spot.
-                let accent = CreateSolidBrush(COLORREF(0x00E0_8A2A));
-                let bar = windows::Win32::Foundation::RECT {
-                    left: 0,
-                    top: 0,
-                    right: 4,
-                    bottom: rc.bottom,
+                // Mint mark at the top left, like the header of a metrics
+                // overlay.
+                let accent = CreateSolidBrush(COLORREF(PANEL_MINT));
+                let mark = windows::Win32::Foundation::RECT {
+                    left: 20,
+                    top: 18,
+                    right: 30,
+                    bottom: 28,
                 };
-                FillRect(mem, &bar, accent);
+                FillRect(mem, &mark, accent);
                 let _ = DeleteObject(HGDIOBJ(accent.0));
 
-                let font_big = STATS_FONT.lock().ok().and_then(|f| *f);
+                let font_big = STATS_BIG_FONT.lock().ok().and_then(|f| *f);
+                let font_value = STATS_FONT.lock().ok().and_then(|f| *f);
                 let font_small = STATS_FONT_SMALL.lock().ok().and_then(|f| *f);
                 let pick = |font: Option<isize>| {
                     if let Some(font) = font {
@@ -320,66 +351,118 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                     draw_with(text, left, top, right, bottom, DT_RIGHT | DT_TOP | DT_NOPREFIX);
                 };
 
+                // Header: name on the left, preset in use on the right.
                 let hud = HUD.lock().ok().and_then(|slot| {
                     slot.as_ref().map(|hud| {
-                        (hud.rows.clone(), hud.footer.clone(), hud.history.clone())
+                        (
+                            hud.fps,
+                            hud.frame_ms,
+                            hud.rows.clone(),
+                            hud.footer.clone(),
+                            hud.history.clone(),
+                            hud.preset.clone(),
+                        )
                     })
                 });
+                let (fps, frame_ms, rows, footer, history, preset) = hud.unwrap_or_else(|| {
+                    (
+                        0.0,
+                        0.0,
+                        [
+                            ("JEU".to_string(), String::new()),
+                            ("GENEREES".to_string(), String::new()),
+                            ("ECRAN".to_string(), String::new()),
+                        ],
+                        String::new(),
+                        Vec::new(),
+                        String::new(),
+                    )
+                });
 
-                if let Some((rows, footer, history)) = hud {
-                    for (i, (label, value)) in rows.iter().enumerate() {
-                        let top = rc.top + 14 + i as i32 * 32;
-                        pick(font_small);
-                        let _ = SetTextColor(mem, COLORREF(0x009A_9AA2));
-                        draw(label, 20, top + 2, 150, top + 26);
-                        pick(font_big);
-                        let colour = if i == 2 {
-                            COLORREF(0x009A_D98A)
-                        } else {
-                            COLORREF(0x00F2_F2F2)
-                        };
-                        let _ = SetTextColor(mem, colour);
-                        draw_value(value, 152, top - 2, rc.right - 16, top + 30);
-                    }
+                pick(font_small);
+                let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
+                draw("FRAMESCALE", 40, 15, 200, 33);
+                draw_value(&preset, 200, 15, rc.right - 20, 33);
 
-                    // Divider, then the footer: filter, size, extra frame.
-                    let line = CreateSolidBrush(COLORREF(0x0034_3539));
-                    let rule = windows::Win32::Foundation::RECT {
-                        left: 20,
-                        top: rc.top + 112,
-                        right: rc.right - 14,
-                        bottom: rc.top + 113,
-                    };
-                    FillRect(mem, &rule, line);
-                    let _ = DeleteObject(HGDIOBJ(line.0));
-                    pick(font_small);
-                    let _ = SetTextColor(mem, COLORREF(0x008C_8C94));
-                    draw(&footer, 20, rc.top + 118, rc.right - 14, rc.top + 140);
+                // Two big numbers, as on a metrics overlay.
+                pick(font_small);
+                let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
+                draw("IMAGES / S", 20, 46, 210, 62);
+                draw_value("TEMPS / IMAGE", 220, 46, rc.right - 20, 62);
+                pick(font_big);
+                let _ = SetTextColor(mem, COLORREF(PANEL_TEXT));
+                draw(&format!("{fps:.0}"), 18, 58, 200, 106);
+                pick(font_value);
+                let _ = SetTextColor(mem, COLORREF(PANEL_TEXT));
+                draw_value(&format!("{frame_ms:.1} ms"), 220, 64, rc.right - 20, 100);
 
-                    // Sparkline of the total frame rate, newest on the right.
-                    if history.len() > 1 {
-                        let left = 20.0f32;
-                        let right = (rc.right - 14) as f32;
-                        let bottom = (rc.bottom - 10) as f32;
-                        let top = (rc.top + 146) as f32;
-                        let peak = history.iter().cloned().fold(1.0f32, f32::max).max(30.0);
-                        let step = (right - left) / (history.len() - 1) as f32;
-                        let mut points: Vec<windows::Win32::Foundation::POINT> = Vec::new();
-                        for (i, value) in history.iter().enumerate() {
+                // Frame rate graph: filled area, then a clear line on top.
+                let left = 20.0f32;
+                let right = (rc.right - 20) as f32;
+                let top = 116.0f32;
+                let bottom = 186.0f32;
+                let peak = history.iter().cloned().fold(1.0f32, f32::max).max(30.0);
+                if history.len() > 1 {
+                    let step = (right - left) / (history.len() - 1) as f32;
+                    let line: Vec<windows::Win32::Foundation::POINT> = history
+                        .iter()
+                        .enumerate()
+                        .map(|(i, value)| {
                             let x = left + step * i as f32;
                             let y = bottom - (value / peak).clamp(0.0, 1.0) * (bottom - top);
-                            points.push(windows::Win32::Foundation::POINT {
+                            windows::Win32::Foundation::POINT {
                                 x: x as i32,
                                 y: y as i32,
-                            });
-                        }
-                        let pen = CreatePen(PS_SOLID, 2, COLORREF(0x009A_D98A));
-                        let old_pen = SelectObject(mem, HGDIOBJ(pen.0));
-                        let _ = Polyline(mem, &points);
-                        SelectObject(mem, old_pen);
-                        let _ = DeleteObject(HGDIOBJ(pen.0));
-                    }
+                            }
+                        })
+                        .collect();
+                    let mut area = line.clone();
+                    area.push(windows::Win32::Foundation::POINT {
+                        x: right as i32,
+                        y: bottom as i32,
+                    });
+                    area.push(windows::Win32::Foundation::POINT {
+                        x: left as i32,
+                        y: bottom as i32,
+                    });
+                    let fill_pen = CreatePen(PS_SOLID, 1, COLORREF(PANEL_CHART));
+                    let fill = CreateSolidBrush(COLORREF(PANEL_CHART));
+                    let old_pen = SelectObject(mem, HGDIOBJ(fill_pen.0));
+                    let old_brush = SelectObject(mem, HGDIOBJ(fill.0));
+                    let _ = Polygon(mem, &area);
+                    SelectObject(mem, old_brush);
+                    SelectObject(mem, old_pen);
+                    let _ = DeleteObject(HGDIOBJ(fill.0));
+                    let _ = DeleteObject(HGDIOBJ(fill_pen.0));
+                    let pen = CreatePen(PS_SOLID, 2, COLORREF(PANEL_MINT));
+                    let old_pen = SelectObject(mem, HGDIOBJ(pen.0));
+                    let _ = Polyline(mem, &line);
+                    SelectObject(mem, old_pen);
+                    let _ = DeleteObject(HGDIOBJ(pen.0));
                 }
+                let rule = CreateSolidBrush(COLORREF(PANEL_EDGE));
+                let base = windows::Win32::Foundation::RECT {
+                    left: 20,
+                    top: bottom as i32,
+                    right: rc.right - 20,
+                    bottom: bottom as i32 + 1,
+                };
+                FillRect(mem, &base, rule);
+                let _ = DeleteObject(HGDIOBJ(rule.0));
+
+                // Three figures under the graph.
+                for (i, (label, value)) in rows.iter().enumerate() {
+                    let x = 20 + i as i32 * 132;
+                    pick(font_small);
+                    let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
+                    draw(label, x, 196, x + 124, 214);
+                    pick(font_value);
+                    let _ = SetTextColor(mem, COLORREF(PANEL_TEXT));
+                    draw(value, x, 210, x + 124, 234);
+                }
+                pick(font_small);
+                let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
+                draw(&footer, 20, 240, rc.right - 20, 258);
 
                 let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
                 SelectObject(mem, old);
@@ -412,13 +495,13 @@ impl StatsWindow {
         };
         unsafe { RegisterClassW(&class) };
 
-        let font = unsafe {
+        let make_font = |height: i32, weight: i32| unsafe {
             CreateFontW(
-                -18,
+                height,
                 0,
                 0,
                 0,
-                600,
+                weight,
                 0,
                 0,
                 0,
@@ -430,41 +513,29 @@ impl StatsWindow {
                 w!("Consolas"),
             )
         };
-        if let Ok(mut slot) = STATS_FONT.lock() {
-            *slot = Some(font.0 as isize);
+        if let Ok(mut slot) = STATS_BIG_FONT.lock() {
+            *slot = Some(make_font(-36, 700).0 as isize);
         }
-        let font_small = unsafe {
-            CreateFontW(
-                -14,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.0 as u32,
-                OUT_DEFAULT_PRECIS.0 as u32,
-                CLIP_DEFAULT_PRECIS.0 as u32,
-                windows::Win32::Graphics::Gdi::CLEARTYPE_QUALITY.0 as u32,
-                (FIXED_PITCH.0 | FF_MODERN.0) as u32,
-                w!("Consolas"),
-            )
-        };
+        if let Ok(mut slot) = STATS_FONT.lock() {
+            *slot = Some(make_font(-17, 600).0 as isize);
+        }
         if let Ok(mut slot) = STATS_FONT_SMALL.lock() {
-            *slot = Some(font_small.0 as isize);
+            *slot = Some(make_font(-13, 500).0 as isize);
         }
 
+        // Top right of the screen, where a metrics overlay usually sits.
+        let x = (monitor.right - PANEL_W - 24).max(monitor.left + 8);
+        let y = monitor.top + 24;
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class_name,
                 w!("FrameScale stats"),
                 WS_POPUP,
-                monitor.left + 24,
-                monitor.top + 24,
-                372,
-                186,
+                x,
+                y,
+                PANEL_W,
+                PANEL_H,
                 HWND::default(),
                 HMENU::default(),
                 HINSTANCE(hinstance.0),
@@ -475,12 +546,16 @@ impl StatsWindow {
 
         // Rounded corners, like the cards of the main window. The system owns
         // the region after this call.
-        let region = unsafe { CreateRoundRectRgn(0, 0, 373, 187, 14, 14) };
+        let region = unsafe { CreateRoundRectRgn(0, 0, PANEL_W + 1, PANEL_H + 1, 14, 14) };
         if !region.is_invalid() {
             unsafe {
                 let _ = SetWindowRgn(hwnd, region, true);
             }
         }
+
+        // Rounded corners, like the cards of the main window. The system owns
+        // the region after this call.
+
 
         Ok(Self {
             hwnd,
@@ -496,32 +571,71 @@ impl StatsWindow {
         unsafe {
             let _ = ShowWindow(self.hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+        if show {
+            self.keep_on_top();
+        }
     }
 
-    /// Fill the panel: three frame rates, a footer line, one point of history.
-    fn update(&self, base: f32, generated: f32, total: f32, footer: String) {
+    /// Put the panel back in front. Some games lift their own window above
+    /// everything, this panel included.
+    fn keep_on_top(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Fill the panel: two big numbers, three figures, a graph and a footer.
+    fn update(&self, metrics: PanelMetrics) {
+        let PanelMetrics {
+            base,
+            generated,
+            total,
+            frame_ms,
+            hz,
+            preset,
+            footer,
+        } = metrics;
         if let Ok(mut slot) = HUD.lock() {
             let hud = slot.get_or_insert_with(|| HudData {
+                fps: 0.0,
+                frame_ms: 0.0,
                 rows: [
-                    ("jeu".to_string(), String::new()),
-                    ("genere".to_string(), String::new()),
-                    ("total".to_string(), String::new()),
+                    ("JEU".to_string(), String::new()),
+                    ("GENEREES".to_string(), String::new()),
+                    ("ECRAN".to_string(), String::new()),
                 ],
                 footer: String::new(),
                 history: Vec::new(),
+                preset: String::new(),
             });
-            hud.rows[0].1 = format!("{base:.1} i/s");
-            hud.rows[1].1 = format!("{generated:.1} i/s");
-            hud.rows[2].1 = format!("{total:.1} i/s");
+            hud.fps = total;
+            hud.frame_ms = frame_ms;
+            hud.rows[0].1 = format!("{base:.0} i/s");
+            hud.rows[1].1 = format!("{generated:.0} i/s");
+            hud.rows[2].1 = if hz > 0 {
+                format!("{hz} Hz")
+            } else {
+                "-".to_string()
+            };
             hud.footer = footer;
+            hud.preset = preset;
             hud.history.push(total);
-            if hud.history.len() > 48 {
+            if hud.history.len() > 64 {
                 hud.history.remove(0);
             }
         }
         unsafe {
             let _ = InvalidateRect(self.hwnd, None, false);
         }
+        self.keep_on_top();
     }
 
     fn destroy(&self) {
@@ -537,7 +651,15 @@ pub fn stats_smoke() -> Result<String> {
         .or_else(|| win::monitor_rect(win::foreground_window()?))
         .ok_or_else(|| anyhow!("moniteur introuvable"))?;
     let mut window = StatsWindow::create(monitor)?;
-    window.update(60.0, 30.0, 90.0, "Lanczos2 · 1920x1080 · +1 image".to_string());
+    window.update(PanelMetrics {
+        base: 60.0,
+        generated: 30.0,
+        total: 90.0,
+        frame_ms: 11.1,
+        hz: 165,
+        preset: "Lanczos2".to_string(),
+        footer: "Lanczos2 · 1920x1080 · +1 image".to_string(),
+    });
     window.set_visible(true);
 
     let end = Instant::now() + Duration::from_millis(400);
@@ -554,16 +676,16 @@ pub fn stats_smoke() -> Result<String> {
 
     let found = unsafe { FindWindowW(w!("FrameScaleStats"), PCWSTR::null()) };
 
-    // Read two pixels back to prove the panel really painted: the colour bar on
-    // the left, and the dark background in the middle.
+    // Read two pixels back to prove the panel really painted: the mint mark in
+    // the header, and the dark background around it.
     let mut bar = COLORREF(0xFFFF_FFFF);
     let mut paper = COLORREF(0xFFFF_FFFF);
     if let Ok(hwnd) = found {
         if !hwnd.is_invalid() {
             unsafe {
                 let dc = GetDC(hwnd);
-                bar = GetPixel(dc, 1, 90);
-                paper = GetPixel(dc, 200, 90);
+                bar = GetPixel(dc, 24, 22);
+                paper = GetPixel(dc, 300, 40);
                 let _ = ReleaseDC(hwnd, dc);
             }
         }
@@ -571,7 +693,7 @@ pub fn stats_smoke() -> Result<String> {
     window.destroy();
     match found {
         Ok(hwnd) if !hwnd.is_invalid() => {
-            if bar != COLORREF(0x00E0_8A2A) || paper != COLORREF(0x001C_1D21) {
+            if bar != COLORREF(PANEL_MINT) || paper != COLORREF(PANEL_BG) {
                 return Err(anyhow!(
                     "le panneau ne peint pas ses couleurs (barre {:#010x}, fond {:#010x})",
                     bar.0, paper.0
@@ -668,6 +790,9 @@ fn run(
         };
 
         let mut last_report = Instant::now();
+        // The image and the panel go back in front every second, even when the
+        // game moves its own window.
+        let mut last_front = Instant::now();
         // Timestamps of the frames themselves, one second deep.
         let mut capture_times: VecDeque<Instant> = VecDeque::new();
         let mut present_times: VecDeque<Instant> = VecDeque::new();
@@ -713,6 +838,13 @@ fn run(
 
             if let Some(window) = stats.as_mut() {
                 window.set_visible(profile.show_stats);
+            }
+
+            if last_front.elapsed() >= Duration::from_secs(1) {
+                if profile.topmost {
+                    win::set_topmost(WinHandle(hwnd.0 as isize), true);
+                }
+                last_front = Instant::now();
             }
 
             let fresh = capture.update(&device.device, &device.ctx)?;
@@ -833,23 +965,24 @@ fn run(
                 }
                 if let Some(window) = stats.as_ref() {
                     let size = capture.size();
-                    window.update(
-                        base_fps,
-                        generated_fps,
-                        total_fps,
-                        format!(
-                            "{} · {}x{} · {:.1} ms{}",
+                    window.update(PanelMetrics {
+                        base: base_fps,
+                        generated: generated_fps,
+                        total: total_fps,
+                        frame_ms,
+                        hz,
+                        preset: profile
+                            .preset
+                            .clone()
+                            .unwrap_or_else(|| "Personnalise".to_string()),
+                        footer: format!(
+                            "{} · {}x{}{}",
                             profile.mode.label(),
                             size.0,
                             size.1,
-                            frame_ms,
-                            if generated_fps > 0.5 {
-                                " · +1 image"
-                            } else {
-                                ""
-                            }
+                            if generated_fps > 0.5 { " · +1" } else { "" }
                         ),
-                    );
+                    });
                 }
                 last_report = Instant::now();
             }

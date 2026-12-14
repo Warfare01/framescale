@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::hotkeys::{HotkeyAction, HotkeyListener};
 use crate::overlay::{Overlay, OverlayStatus};
-use crate::settings::{self, Hotkey, Profile, Settings};
+use crate::settings::{self, HotkeySet, Profile, Settings};
 use crate::win::{self, SavedWindowState, WinHandle, WindowRef};
 
 pub struct Engine {
@@ -18,7 +18,7 @@ pub struct Engine {
     saved_window: Option<(WinHandle, SavedWindowState)>,
     hotkeys: Option<HotkeyListener>,
     hotkey_rx: Option<Receiver<HotkeyAction>>,
-    bound_hotkeys: Option<(Hotkey, Hotkey, Hotkey, Hotkey)>,
+    bound_hotkeys: Option<HotkeySet>,
 }
 
 impl Engine {
@@ -229,7 +229,84 @@ impl Engine {
                 HotkeyAction::ToggleBorderless => self.toggle_borderless(),
                 HotkeyAction::CycleMode => self.cycle_mode(),
                 HotkeyAction::ToggleStats => self.toggle_stats(),
+                HotkeyAction::NextPreset => self.cycle_preset(),
             }
+        }
+    }
+
+    /// Apply one preset of the list on the current profile.
+    pub fn apply_preset(&mut self, name: &str) {
+        let Some(choice) = self.settings.find_preset(name) else {
+            self.message = format!("Preset {name} introuvable.");
+            return;
+        };
+        self.settings.apply_preset(&choice, &mut self.profile);
+        self.message = format!("Preset applique : {name}.");
+        self.sync();
+    }
+
+    /// Pass to the next preset: ready-made ones first, then the saved ones.
+    pub fn cycle_preset(&mut self) {
+        let choices = self.settings.preset_choices();
+        if choices.is_empty() {
+            return;
+        }
+        let current = self.profile.preset.clone();
+        let position = current.as_ref().and_then(|name| {
+            choices
+                .iter()
+                .position(|choice| self.settings.preset_name(choice).eq_ignore_ascii_case(name))
+        });
+        let next = match position {
+            Some(index) => (index + 1) % choices.len(),
+            None => 0,
+        };
+        let name = self.settings.preset_name(&choices[next]);
+        self.settings.apply_preset(&choices[next], &mut self.profile);
+        self.message = format!("Preset : {name}");
+        self.sync();
+    }
+
+    /// Keep the current picture settings under a name.
+    pub fn save_preset(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.message = "Donne un nom au preset avant de l'enregistrer.".to_string();
+            return;
+        }
+        let mut saved = self.profile.clone();
+        saved.exe = String::new();
+        saved.preset = None;
+        self.settings.upsert_preset(name, &saved);
+        self.profile.preset = Some(name.to_string());
+        match settings::save(&self.settings) {
+            Ok(()) => self.message = format!("Preset {name} enregistre."),
+            Err(err) => self.message = format!("Enregistrement du preset impossible : {err:#}"),
+        }
+    }
+
+    pub fn delete_preset(&mut self, name: &str) {
+        if self
+            .settings
+            .presets
+            .iter()
+            .all(|p| !p.name.eq_ignore_ascii_case(name))
+        {
+            self.message = format!("Aucun preset {name} enregistre.");
+            return;
+        }
+        self.settings.remove_preset(name);
+        if self
+            .profile
+            .preset
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(name))
+        {
+            self.profile.preset = None;
+        }
+        match settings::save(&self.settings) {
+            Ok(()) => self.message = format!("Preset {name} supprime."),
+            Err(err) => self.message = format!("Suppression impossible : {err:#}"),
         }
     }
 
@@ -275,12 +352,7 @@ impl Engine {
     }
 
     pub fn rebind_hotkeys(&mut self) {
-        let wanted = (
-            self.profile.toggle_scale.clone(),
-            self.profile.toggle_borderless.clone(),
-            self.profile.cycle_mode.clone(),
-            self.profile.toggle_stats.clone(),
-        );
+        let wanted = HotkeySet::of(&self.profile);
         if self.bound_hotkeys.as_ref() == Some(&wanted) {
             return;
         }

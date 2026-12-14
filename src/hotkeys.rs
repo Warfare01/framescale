@@ -27,6 +27,7 @@ const ID_TOGGLE_SCALE: i32 = 1;
 const ID_TOGGLE_BORDERLESS: i32 = 2;
 const ID_CYCLE_MODE: i32 = 3;
 const ID_TOGGLE_STATS: i32 = 4;
+const ID_CYCLE_PRESET: i32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeyAction {
@@ -34,6 +35,7 @@ pub enum HotkeyAction {
     ToggleBorderless,
     CycleMode,
     ToggleStats,
+    NextPreset,
 }
 
 /// What happened to one combination: taken by the system, or watched by hand.
@@ -105,6 +107,7 @@ impl HotkeyListener {
             ),
             (ID_CYCLE_MODE, HotkeyAction::CycleMode, &profile.cycle_mode),
             (ID_TOGGLE_STATS, HotkeyAction::ToggleStats, &profile.toggle_stats),
+            (ID_CYCLE_PRESET, HotkeyAction::NextPreset, &profile.cycle_preset),
         ] {
             if hotkey.is_bound() {
                 planned.push(Planned {
@@ -167,6 +170,7 @@ impl HotkeyListener {
                                     ID_TOGGLE_BORDERLESS => Some(HotkeyAction::ToggleBorderless),
                                     ID_CYCLE_MODE => Some(HotkeyAction::CycleMode),
                                     ID_TOGGLE_STATS => Some(HotkeyAction::ToggleStats),
+                                    ID_CYCLE_PRESET => Some(HotkeyAction::NextPreset),
                                     _ => None,
                                 };
                                 if let Some(action) = action {

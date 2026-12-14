@@ -188,8 +188,51 @@ fn presets_check() -> Result<String> {
         }
         seen.push(key);
     }
+
+    // A saved preset must survive the file, keep the game and the hotkeys of
+    // the profile it lands on, and come back with its own picture settings.
+    let mut settings = crate::settings::Settings::default();
+    let mut saved_source = Profile {
+        exe: "game.exe".to_string(),
+        mode: ScaleMode::Cas,
+        sharpness: 0.72,
+        vsync: false,
+        ..Profile::default()
+    };
+    saved_source.cycle_preset.key = 0x51; // Q
+    settings.upsert_preset("Mon reglage", &saved_source);
+    let text = serde_json::to_string(&settings)?;
+    let back: crate::settings::Settings = serde_json::from_str(&text)?;
+    let choice = back
+        .find_preset("Mon reglage")
+        .ok_or_else(|| anyhow!("le preset enregistre n'est pas relu"))?;
+    let mut target = Profile {
+        exe: "autre.exe".to_string(),
+        toggle_stats: crate::settings::Hotkey {
+            key: 0x5A, // Z
+            ..crate::settings::Hotkey::default()
+        },
+        ..Profile::default()
+    };
+    back.apply_preset(&choice, &mut target);
+    if target.mode != ScaleMode::Cas || (target.sharpness - 0.72).abs() > 0.001 {
+        return Err(anyhow!("le preset enregistre ne remet pas ses reglages"));
+    }
+    if target.exe != "autre.exe" {
+        return Err(anyhow!("le preset enregistre a change le jeu vise"));
+    }
+    if target.toggle_stats.key != 0x5A {
+        return Err(anyhow!("le preset enregistre a change un raccourci"));
+    }
+    if target.preset.as_deref() != Some("Mon reglage") {
+        return Err(anyhow!("le preset enregistre ne se nomme pas"));
+    }
+    if back.preset_choices().len() != crate::settings::Preset::ALL.len() + 1 {
+        return Err(anyhow!("la liste des presets est incomplete"));
+    }
+
     Ok(format!(
-        "prereglages : {} essais, tous differents et dans les plages",
+        "prereglages : {} essais, tous differents et dans les plages ; preset enregistre relu",
         seen.len()
     ))
 }

@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::d3d;
 use crate::engine::Engine;
-use crate::settings::{self, Hotkey, Preset, ScaleMode};
+use crate::settings::{self, Hotkey, ScaleMode};
 use crate::win::{self, WindowRef};
 
 // Colours of the program, taken from the logo: night blue, cyan, mint green.
@@ -88,6 +88,8 @@ pub struct FrameScaleApp {
     start_with_windows: bool,
     adapters: Vec<d3d::AdapterInfo>,
     adlx: Option<crate::adlx::Monitor>,
+    /// Name typed for a new preset.
+    preset_name: String,
 }
 
 impl FrameScaleApp {
@@ -102,6 +104,7 @@ impl FrameScaleApp {
             start_with_windows: win::start_with_windows(),
             adapters: d3d::list_adapters(),
             adlx: crate::adlx::Monitor::start(),
+            preset_name: String::new(),
         };
         app.refresh_windows();
         app.restore_last_target();
@@ -194,23 +197,91 @@ impl FrameScaleApp {
         }
     }
 
-    fn scaling_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Mise a l'echelle");
-        let monitors = self.monitors.clone();
-        let adapters = self.adapters.clone();
-        let profile = &mut self.engine.profile;
+    /// Choose a preset, or keep the current settings as a new one.
+    fn preset_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Prereglage").on_hover_text(
+            "Un reglage pret a l'emploi. Le jeu, les raccourcis, l'ecran et la carte ne changent pas.",
+        );
 
-        ui.label("Prereglage")
-            .on_hover_text("Un reglage pret a l'emploi. Il garde ta fenetre, tes raccourcis, ton ecran et ta carte.");
-        ui.horizontal_wrapped(|ui| {
-            for preset in Preset::ALL {
-                if ui.small_button(preset.label()).on_hover_text(preset.help()).clicked() {
-                    preset.apply(profile);
+        let choices = self.engine.settings.preset_choices();
+        let labels: Vec<String> = choices
+            .iter()
+            .map(|choice| self.engine.settings.preset_name(choice))
+            .collect();
+        let current = self
+            .engine
+            .profile
+            .preset
+            .clone()
+            .unwrap_or_else(|| "Personnalise".to_string());
+
+        let mut chosen: Option<String> = None;
+        egui::ComboBox::from_id_salt("preset")
+            .selected_text(current.clone())
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for label in &labels {
+                    if ui
+                        .selectable_label(current.as_str() == label.as_str(), label)
+                        .clicked()
+                    {
+                        chosen = Some(label.clone());
+                    }
+                }
+            });
+        if let Some(name) = chosen {
+            self.engine.apply_preset(&name);
+        }
+        if let Some(choice) = self.engine.settings.find_preset(&current) {
+            if let Some(help) = self.engine.settings.preset_help(&choice) {
+                ui.small(help);
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.preset_name)
+                    .hint_text("Nom du preset")
+                    .desired_width(170.0),
+            );
+            if ui
+                .button("Enregistrer ce preset")
+                .on_hover_text(
+                    "Garde les reglages de l'image sous ce nom. Tu le retrouves dans la liste.",
+                )
+                .clicked()
+            {
+                let name = self.preset_name.clone();
+                self.engine.save_preset(&name);
+                if !name.trim().is_empty() {
+                    self.preset_name.clear();
+                }
+            }
+            let saved = self
+                .engine
+                .settings
+                .presets
+                .iter()
+                .any(|p| Some(&p.name) == self.engine.profile.preset.as_ref());
+            if ui
+                .add_enabled(saved, egui::Button::new("Supprimer ce preset"))
+                .clicked()
+            {
+                if let Some(name) = self.engine.profile.preset.clone() {
+                    self.engine.delete_preset(&name);
                 }
             }
         });
-        ui.small("Clique sur Enregistrer le profil pour garder un prereglage.");
+        ui.small("Le raccourci Preset suivant passe d'un reglage a l'autre.");
         ui.add_space(4.0);
+    }
+
+    fn scaling_ui(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Mise a l'echelle");
+        self.preset_ui(ui);
+        let monitors = self.monitors.clone();
+        let adapters = self.adapters.clone();
+        let profile = &mut self.engine.profile;
 
         ui.horizontal(|ui| {
             ui.label("Methode")
@@ -405,6 +476,12 @@ impl FrameScaleApp {
             &mut self.engine.profile.toggle_stats,
             &choices,
         );
+        changed |= hotkey_row(
+            ui,
+            "Prereglage suivant",
+            &mut self.engine.profile.cycle_preset,
+            &choices,
+        );
         if changed {
             self.engine.rebind_hotkeys();
         }
@@ -592,7 +669,16 @@ impl FrameScaleApp {
             );
             ui.label("• Garder au premier plan : la fenetre du jeu reste devant les autres.");
             ui.label(
-                "• Compteurs : petit cadre noir sur le jeu, avec les images du jeu, les images generees et le total par seconde. Raccourci Ctrl+Alt+O.",
+                "• Compteurs : petit cadre sombre en haut a droite, avec les images par seconde, le temps d'une image et une courbe. Raccourci Ctrl+Alt+O.",
+            );
+            ui.label(
+                "• Prereglages : la liste des reglages prets. Le raccourci Ctrl+Alt+P passe de l'un a l'autre.",
+            );
+            ui.label(
+                "• Enregistrer ce preset : garde tes reglages d'image sous un nom, dans le meme fichier que les profils. Supprimer ce preset les retire.",
+            );
+            ui.label(
+                "• Premier plan : l'image agrandie et les compteurs se remettent devant les autres fenetres chaque seconde, meme si le jeu change le sien.",
             );
             ui.label(
                 "• Synchronisation verticale : pas d'image dechiree, un peu plus de latence.",

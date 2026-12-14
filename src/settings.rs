@@ -324,7 +324,70 @@ impl Preset {
         profile.aspect = aspect;
         profile.show_stats = stats;
         profile.topmost = true;
+        profile.preset = Some(self.label().to_string());
     }
+}
+
+/// A set of settings the user saved under a name, to switch back to it later.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomPreset {
+    pub name: String,
+    /// The picture settings only: the game, the hotkeys and the screen stay
+    /// with the current profile.
+    pub profile: Profile,
+}
+
+impl CustomPreset {
+    /// Put the saved picture settings on the current profile. The game name,
+    /// the hotkeys and the shortcuts keep their current value.
+    pub fn apply(&self, profile: &mut Profile) {
+        let exe = profile.exe.clone();
+        let hotkeys = HotkeySet::of(profile);
+        let preset = self.name.clone();
+        *profile = self.profile.clone();
+        profile.exe = exe;
+        hotkeys.put(profile);
+        profile.preset = Some(preset);
+    }
+}
+
+/// The five shortcuts of a profile, to save and put back in one go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HotkeySet {
+    toggle_scale: Hotkey,
+    toggle_borderless: Hotkey,
+    cycle_mode: Hotkey,
+    toggle_stats: Hotkey,
+    cycle_preset: Hotkey,
+}
+
+impl HotkeySet {
+    pub fn of(profile: &Profile) -> Self {
+        Self {
+            toggle_scale: profile.toggle_scale.clone(),
+            toggle_borderless: profile.toggle_borderless.clone(),
+            cycle_mode: profile.cycle_mode.clone(),
+            toggle_stats: profile.toggle_stats.clone(),
+            cycle_preset: profile.cycle_preset.clone(),
+        }
+    }
+
+    pub fn put(&self, profile: &mut Profile) {
+        profile.toggle_scale = self.toggle_scale.clone();
+        profile.toggle_borderless = self.toggle_borderless.clone();
+        profile.cycle_mode = self.cycle_mode.clone();
+        profile.toggle_stats = self.toggle_stats.clone();
+        profile.cycle_preset = self.cycle_preset.clone();
+    }
+}
+
+/// One preset of the list: a ready-made one, or a saved one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresetChoice {
+    Builtin(Preset),
+    /// Position in Settings::presets.
+    Saved(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -350,6 +413,10 @@ pub struct Profile {
     pub toggle_borderless: Hotkey,
     pub cycle_mode: Hotkey,
     pub toggle_stats: Hotkey,
+    /// Pass to the next preset, ready-made or saved.
+    pub cycle_preset: Hotkey,
+    /// Name of the preset applied last, when the settings come from one.
+    pub preset: Option<String>,
     /// Show the small counter window over the game.
     pub show_stats: bool,
 }
@@ -381,6 +448,11 @@ impl Default for Profile {
                 key: 0x4F, // O
                 ..Hotkey::default()
             },
+            cycle_preset: Hotkey {
+                key: 0x50, // P
+                ..Hotkey::default()
+            },
+            preset: None,
             show_stats: false,
         }
     }
@@ -390,6 +462,8 @@ impl Default for Profile {
 #[serde(default)]
 pub struct Settings {
     pub profiles: Vec<Profile>,
+    /// Presets saved by the user, shown after the ready-made ones.
+    pub presets: Vec<CustomPreset>,
     /// Name of the executable chosen last time, to select it again at start.
     pub last_exe: Option<String>,
     /// Start the processing by itself when the game window is in front.
@@ -419,6 +493,88 @@ impl Settings {
 
     pub fn remove(&mut self, exe: &str) {
         self.profiles.retain(|p| !p.exe.eq_ignore_ascii_case(exe));
+    }
+
+    /// Every preset of the list: the ready-made ones first, then the saved ones.
+    pub fn preset_choices(&self) -> Vec<PresetChoice> {
+        let mut choices: Vec<PresetChoice> = Preset::ALL
+            .iter()
+            .map(|p| PresetChoice::Builtin(*p))
+            .collect();
+        for index in 0..self.presets.len() {
+            choices.push(PresetChoice::Saved(index));
+        }
+        choices
+    }
+
+    pub fn preset_name(&self, choice: &PresetChoice) -> String {
+        match choice {
+            PresetChoice::Builtin(preset) => preset.label().to_string(),
+            PresetChoice::Saved(index) => self
+                .presets
+                .get(*index)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Apply one preset of the list on the current profile.
+    pub fn apply_preset(&self, choice: &PresetChoice, profile: &mut Profile) {
+        match choice {
+            PresetChoice::Builtin(preset) => {
+                preset.apply(profile);
+                profile.preset = Some(preset.label().to_string());
+            }
+            PresetChoice::Saved(index) => {
+                if let Some(saved) = self.presets.get(*index) {
+                    saved.apply(profile);
+                }
+            }
+        }
+    }
+
+    /// The one-line help of a ready-made preset, when the choice has one.
+    pub fn preset_help(&self, choice: &PresetChoice) -> Option<&'static str> {
+        match choice {
+            PresetChoice::Builtin(preset) => Some(preset.help()),
+            PresetChoice::Saved(_) => None,
+        }
+    }
+
+    /// Find a preset by name, saved ones first so a saved name always wins.
+    pub fn find_preset(&self, name: &str) -> Option<PresetChoice> {
+        if let Some(index) = self
+            .presets
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            return Some(PresetChoice::Saved(index));
+        }
+        Preset::ALL
+            .iter()
+            .find(|p| p.label().eq_ignore_ascii_case(name))
+            .copied()
+            .map(PresetChoice::Builtin)
+    }
+
+    /// Add a preset, or replace the one with the same name.
+    pub fn upsert_preset(&mut self, name: &str, profile: &Profile) {
+        let saved = CustomPreset {
+            name: name.to_string(),
+            profile: profile.clone(),
+        };
+        match self
+            .presets
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            Some(index) => self.presets[index] = saved,
+            None => self.presets.push(saved),
+        }
+    }
+
+    pub fn remove_preset(&mut self, name: &str) {
+        self.presets.retain(|p| !p.name.eq_ignore_ascii_case(name));
     }
 }
 
