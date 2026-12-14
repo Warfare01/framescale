@@ -604,7 +604,14 @@ fn run(
             profile.allow_tearing,
         )?;
         let mut capture = WindowCapture::new(&device.device, target.hwnd())?;
-        let mut stats = StatsWindow::create(monitor).ok();
+        let mut stats = match StatsWindow::create(monitor) {
+            Ok(window) => Some(window),
+            Err(err) => {
+                // Without this line a missing panel leaves no trace.
+                crate::settings::log(&format!("panneau des compteurs indisponible : {err}"));
+                None
+            }
+        };
 
         let mut last_report = Instant::now();
         let mut frames_in_window = 0u32;

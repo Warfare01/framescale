@@ -1,3 +1,5 @@
+<img src="assets/logo.png" alt="FrameScale" width="128">
+
 # FrameScale
 
 Base d'une application Windows qui agrandit la fenetre d'un jeu et l'affiche en plein ecran sans bordure.
@@ -65,6 +67,16 @@ La section `Mise a l'echelle` propose huit prereglages, en un clic. Un prereglag
 | NVIDIA + images | NIS, nettete 0.50 | oui | oui | NVSharpen et generation, pour G-Sync |
 
 La generation d'images d'AMD et de NVIDIA (Fluid Motion Frames, Smooth Motion, DLSS 3) tourne dans le pilote et demande des vecteurs de mouvement. Ici, l'image ajoutee est un fondu entre deux images capturees, avec un garde-fou contre le dedoublement. Ce n'est pas leur algorithme.
+
+## Logo
+
+Le logo est dans `assets`. `assets/logo.png` sert au README, et `assets/framescale.ico` sert a l'installateur (icone du programme et de la desinstallation).
+
+Pour le refaire apres avoir change l'image source :
+
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\make-icon.ps1
+```
 
 ## Installateur
 

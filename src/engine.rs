@@ -244,10 +244,14 @@ impl Engine {
     /// Show or hide the counter window over the game.
     pub fn toggle_stats(&mut self) {
         self.profile.show_stats = !self.profile.show_stats;
-        self.message = if self.profile.show_stats {
+        self.message = if !self.profile.show_stats {
+            "Compteurs caches.".to_string()
+        } else if self.overlay.is_some() {
             "Compteurs affiches.".to_string()
         } else {
-            "Compteurs caches.".to_string()
+            // The panel belongs to the overlay window: it needs the processing.
+            "Compteurs allumes. Ils apparaitront au demarrage de la mise a l'echelle."
+                .to_string()
         };
     }
 

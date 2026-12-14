@@ -32,6 +32,8 @@ VIAddVersionKey "FileDescription" "Installateur de ${APP}"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT"
 
+!define MUI_ICON "..\assets\framescale.ico"
+!define MUI_UNICON "..\assets\framescale.ico"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Lancer ${APP}"
