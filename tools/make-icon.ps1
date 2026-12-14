@@ -4,7 +4,9 @@
 Add-Type -AssemblyName System.Drawing
 
 $root = Split-Path -Parent $PSScriptRoot
-$src = Join-Path $root "assets\logo.jpg"
+# Prefer the cleaned PNG, which has transparent corners; fall back to the JPEG.
+$src = Join-Path $root "assets\logo.png"
+if (-not (Test-Path $src)) { $src = Join-Path $root "assets\logo.jpg" }
 $png = Join-Path $root "assets\logo.png"
 $ico = Join-Path $root "assets\framescale.ico"
 
