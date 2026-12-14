@@ -9,6 +9,76 @@ use crate::engine::Engine;
 use crate::settings::{self, Hotkey, Preset, ScaleMode};
 use crate::win::{self, WindowRef};
 
+// Colours of the program, taken from the logo: night blue, cyan, mint green.
+const BACKDROP: egui::Color32 = egui::Color32::from_rgb(0x0E, 0x12, 0x18);
+const CARD: egui::Color32 = egui::Color32::from_rgb(0x17, 0x1C, 0x24);
+const CARD_EDGE: egui::Color32 = egui::Color32::from_rgb(0x25, 0x2C, 0x37);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(0xE8, 0xED, 0xF3);
+const CYAN: egui::Color32 = egui::Color32::from_rgb(0x22, 0xD3, 0xEE);
+const GREEN: egui::Color32 = egui::Color32::from_rgb(0x6E, 0xE7, 0xB7);
+const ALERT: egui::Color32 = egui::Color32::from_rgb(0xE0, 0x6A, 0x5A);
+
+/// Dark theme with rounded cards, close to the logo.
+fn apply_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BACKDROP;
+    visuals.window_fill = CARD;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(0x0A, 0x0D, 0x11);
+    visuals.faint_bg_color = egui::Color32::from_rgb(0x12, 0x17, 0x1E);
+    visuals.override_text_color = Some(TEXT);
+    visuals.hyperlink_color = CYAN;
+    visuals.selection.bg_fill = egui::Color32::from_rgb(0x1C, 0x5C, 0x68);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, CYAN);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, CARD_EDGE);
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x22, 0x29, 0x34);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x22, 0x29, 0x34);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, CARD_EDGE);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(7.0_f32);
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x2C, 0x35, 0x43);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, CYAN);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(7.0_f32);
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(0x1C, 0x5C, 0x68);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, CYAN);
+    visuals.widgets.active.rounding = egui::Rounding::same(7.0_f32);
+    visuals.widgets.open.rounding = egui::Rounding::same(7.0_f32);
+    visuals.window_rounding = egui::Rounding::same(10.0_f32);
+    visuals.menu_rounding = egui::Rounding::same(8.0_f32);
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(9.0, 5.0);
+    style.spacing.interact_size.y = 22.0;
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::proportional(19.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::proportional(14.0),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::proportional(12.0),
+    );
+    ctx.set_style(style);
+}
+
+/// One section of the window, on its own rounded card.
+fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::none()
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0_f32, CARD_EDGE))
+        .rounding(egui::Rounding::same(10.0_f32))
+        .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+        .show(ui, add);
+}
+
+/// Title of a section, in mint green, with a thin rule under it.
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(17.0).strong().color(GREEN));
+    ui.add_space(2.0);
+}
+
 pub struct FrameScaleApp {
     engine: Engine,
     windows: Vec<WindowRef>,
@@ -21,7 +91,8 @@ pub struct FrameScaleApp {
 }
 
 impl FrameScaleApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        apply_style(&cc.egui_ctx);
         let mut app = Self {
             engine: Engine::new(),
             windows: Vec::new(),
@@ -64,7 +135,7 @@ impl FrameScaleApp {
     }
 
     fn window_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Fenetre cible");
+        section(ui, "Fenetre cible");
         ui.label("Mets le jeu en mode fenetre, puis choisis sa fenetre ici.");
         ui.add_space(4.0);
 
@@ -124,7 +195,7 @@ impl FrameScaleApp {
     }
 
     fn scaling_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Mise a l'echelle");
+        section(ui, "Mise a l'echelle");
         let monitors = self.monitors.clone();
         let adapters = self.adapters.clone();
         let profile = &mut self.engine.profile;
@@ -307,7 +378,7 @@ impl FrameScaleApp {
     }
 
     fn hotkeys_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Raccourcis");
+        section(ui, "Raccourcis");
         let choices = self.hotkey_choices.clone();
         let mut changed = false;
         changed |= hotkey_row(
@@ -351,7 +422,7 @@ impl FrameScaleApp {
     }
 
     fn profile_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Profil par jeu");
+        section(ui, "Profil par jeu");
         let exe = self
             .engine
             .target
@@ -470,7 +541,7 @@ impl FrameScaleApp {
     }
 
     fn app_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Application");
+        section(ui, "Application");
         self.amd_ui(ui);
         ui.add_space(4.0);
         if ui
@@ -568,7 +639,7 @@ impl FrameScaleApp {
                 }
             });
             if let Some(error) = status.error {
-                ui.colored_label(egui::Color32::from_rgb(220, 80, 80), error);
+                ui.colored_label(ALERT, error);
             }
         }
     }
@@ -580,32 +651,47 @@ impl eframe::App for FrameScaleApp {
         self.engine.poll_auto_start();
         self.engine.sync();
 
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading("FrameScale");
-                ui.label("Mise a l'echelle d'une fenetre de jeu, en plein ecran sans bordure.");
+        egui::TopBottomPanel::top("header")
+            .frame(
+                egui::Frame::none()
+                    .fill(CARD)
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("FrameScale").size(23.0).strong().color(CYAN));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Mise a l'echelle d'une fenetre de jeu, en plein ecran")
+                            .size(13.0)
+                            .color(egui::Color32::from_rgb(0x96, 0xA1, 0xB2)),
+                    );
+                });
             });
-            ui.add_space(6.0);
-        });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.window_ui(ui);
-                ui.add_space(10.0);
-                self.scaling_ui(ui);
-                ui.add_space(10.0);
-                self.hotkeys_ui(ui);
-                ui.add_space(10.0);
-                self.profile_ui(ui);
-                ui.add_space(10.0);
-                self.app_ui(ui);
-                ui.add_space(10.0);
-                self.help_ui(ui);
-                ui.add_space(10.0);
-                self.status_ui(ui);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BACKDROP)
+                    .inner_margin(egui::Margin::symmetric(14.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    card(ui, |ui| self.window_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.scaling_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.hotkeys_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.profile_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.app_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.help_ui(ui));
+                    ui.add_space(10.0);
+                    card(ui, |ui| self.status_ui(ui));
+                });
             });
-        });
 
         ctx.request_repaint_after(Duration::from_millis(200));
     }

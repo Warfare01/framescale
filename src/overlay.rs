@@ -22,9 +22,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    GetPixel, InvalidateRect, Polyline, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_LEFT, DT_NOPREFIX, DT_TOP, FF_MODERN, FIXED_PITCH,
+    CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+    FillRect, GetDC, GetPixel, InvalidateRect, Polyline, ReleaseDC, SelectObject, SetBkMode,
+    SetTextColor, SetWindowRgn, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_TOP, FF_MODERN, FIXED_PITCH,
     HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::Foundation::COLORREF;
@@ -300,7 +301,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                         SelectObject(mem, HGDIOBJ(font.0));
                     }
                 };
-                let draw = |text: &str, left: i32, top: i32, right: i32, bottom: i32| {
+                let draw_with = |text: &str, left: i32, top: i32, right: i32, bottom: i32, flags: DRAW_TEXT_FORMAT| {
                     let mut wide: Vec<u16> = text.encode_utf16().collect();
                     wide.push(0);
                     let mut area = windows::Win32::Foundation::RECT {
@@ -309,7 +310,14 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                         right,
                         bottom,
                     };
-                    DrawTextW(mem, &mut wide, &mut area, DT_LEFT | DT_TOP | DT_NOPREFIX);
+                    DrawTextW(mem, &mut wide, &mut area, flags);
+                };
+                let draw = |text: &str, left: i32, top: i32, right: i32, bottom: i32| {
+                    draw_with(text, left, top, right, bottom, DT_LEFT | DT_TOP | DT_NOPREFIX);
+                };
+                // Numbers sit on the right edge, so they are easy to read.
+                let draw_value = |text: &str, left: i32, top: i32, right: i32, bottom: i32| {
+                    draw_with(text, left, top, right, bottom, DT_RIGHT | DT_TOP | DT_NOPREFIX);
                 };
 
                 let hud = HUD.lock().ok().and_then(|slot| {
@@ -331,7 +339,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                             COLORREF(0x00F2_F2F2)
                         };
                         let _ = SetTextColor(mem, colour);
-                        draw(value, 152, top - 2, rc.right - 12, top + 30);
+                        draw_value(value, 152, top - 2, rc.right - 16, top + 30);
                     }
 
                     // Divider, then the footer: filter, size, extra frame.
@@ -365,7 +373,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                                 y: y as i32,
                             });
                         }
-                        let pen = CreatePen(PS_SOLID, 1, COLORREF(0x009A_D98A));
+                        let pen = CreatePen(PS_SOLID, 2, COLORREF(0x009A_D98A));
                         let old_pen = SelectObject(mem, HGDIOBJ(pen.0));
                         let _ = Polyline(mem, &points);
                         SelectObject(mem, old_pen);
@@ -464,6 +472,15 @@ impl StatsWindow {
             )
         }
         .map_err(|e| anyhow!("fenetre des compteurs impossible : {e}"))?;
+
+        // Rounded corners, like the cards of the main window. The system owns
+        // the region after this call.
+        let region = unsafe { CreateRoundRectRgn(0, 0, 373, 187, 14, 14) };
+        if !region.is_invalid() {
+            unsafe {
+                let _ = SetWindowRgn(hwnd, region, true);
+            }
+        }
 
         Ok(Self {
             hwnd,

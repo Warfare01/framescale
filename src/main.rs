@@ -47,11 +47,22 @@ fn main() -> eframe::Result<()> {
         Err(_) => None,
     };
 
+    // The logo goes on the title bar and the taskbar, in place of the plain
+    // default picture of the window library.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("FrameScale")
+        .with_inner_size([760.0, 640.0])
+        .with_min_inner_size([640.0, 480.0]);
+    if let Some((rgba, width, height)) = win::icon_rgba(64) {
+        viewport = viewport.with_icon(egui::IconData {
+            rgba,
+            width,
+            height,
+        });
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("FrameScale")
-            .with_inner_size([760.0, 640.0])
-            .with_min_inner_size([640.0, 480.0]),
+        viewport,
         ..Default::default()
     };
 

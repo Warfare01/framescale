@@ -4,13 +4,17 @@ use std::ffi::c_void;
 
 use anyhow::{anyhow, Result};
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, MAX_PATH, POINT, RECT};
+use windows::Win32::Foundation::{
+    BOOL, CloseHandle, HINSTANCE, HWND, LPARAM, MAX_PATH, POINT, RECT,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
-    DEVMODEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
-    MONITOR_DEFAULTTONEAREST,
+    CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, EnumDisplaySettingsW,
+    GetDIBits, GetMonitorInfoW, GetObjectW, MonitorFromPoint, MonitorFromWindow, SelectObject,
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, DEVMODEW, DIB_RGB_COLORS, ENUM_CURRENT_SETTINGS, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ,
@@ -23,6 +27,88 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Pixels of the icon stored in the exe, as RGBA. The window title bar and the
+/// taskbar use it, so they show the logo instead of a plain picture.
+pub fn icon_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
+    unsafe {
+        let module = GetModuleHandleW(None).ok()?;
+        // 1 is the icon resource number in res/framescale.rc.
+        #[allow(clippy::manual_dangling_ptr)]
+        let name = PCWSTR(1 as *const u16);
+        let raw = LoadImageW(
+            HINSTANCE(module.0),
+            name,
+            IMAGE_ICON,
+            size as i32,
+            size as i32,
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+
+        let icon = HICON(raw.0);
+        let mut info = ICONINFO::default();
+        if GetIconInfo(icon, &mut info).is_err() {
+            return None;
+        }
+
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, HGDIOBJ(info.hbmColor.0));
+        let mut bitmap = BITMAP::default();
+        GetObjectW(
+            HGDIOBJ(info.hbmColor.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bitmap as *mut BITMAP as *mut c_void),
+        );
+        let width = bitmap.bmWidth.unsigned_abs();
+        let height = bitmap.bmHeight.unsigned_abs();
+
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            height,
+            Some(pixels.as_mut_ptr() as *mut c_void),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
+        let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        let _ = DestroyIcon(icon);
+
+        if lines == 0 || width == 0 || height == 0 {
+            return None;
+        }
+
+        // The bitmap is blue-green-red; the window library wants red-green-blue.
+        let mut opaque = false;
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            opaque |= pixel[3] != 0;
+        }
+        if !opaque {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        }
+        Some((pixels, width, height))
+    }
+}
 
 /// A window handle that can be stored and sent between threads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
