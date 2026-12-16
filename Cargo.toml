@@ -1,6 +1,6 @@
 [package]
 name = "framescale"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 description = "Upscale the window of a game and show it borderless fullscreen"
 license = "GPL-3.0-only"
@@ -34,6 +34,7 @@ windows = { version = "0.58", features = [
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

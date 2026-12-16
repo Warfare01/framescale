@@ -90,11 +90,20 @@ pub struct FrameScaleApp {
     adlx: Option<crate::adlx::Monitor>,
     /// Name typed for a new preset.
     preset_name: String,
+    /// Icon next to the clock. None when Windows refused it.
+    tray: Option<win::TrayIcon>,
 }
 
 impl FrameScaleApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         apply_style(&cc.egui_ctx);
+        let tray = match win::TrayIcon::create() {
+            Ok(tray) => Some(tray),
+            Err(err) => {
+                settings::log(&format!("tray : {err:#}"));
+                None
+            }
+        };
         let mut app = Self {
             engine: Engine::new(),
             windows: Vec::new(),
@@ -105,6 +114,7 @@ impl FrameScaleApp {
             adapters: d3d::list_adapters(),
             adlx: crate::adlx::Monitor::start(),
             preset_name: String::new(),
+            tray,
         };
         app.refresh_windows();
         app.restore_last_target();
@@ -700,6 +710,9 @@ impl FrameScaleApp {
             ui.label(
                 "• Reglages par defaut : remet FSR 1, nettete 0,35 et la synchronisation verticale, sans enregistrer.",
             );
+            ui.label(
+                "• Fermer la fenetre : FrameScale reste dans la zone de notification, a cote de l'heure, et continue de traiter le jeu. Un clic sur l'icone rouvre la fenetre, un clic droit propose Ouvrir ou Quitter.",
+            );
         });
     }
 
@@ -736,6 +749,15 @@ impl FrameScaleApp {
 
 impl eframe::App for FrameScaleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The close button hides the window: FrameScale keeps running in the
+        // notification area. Only `Quitter` in its menu ends the program.
+        if ctx.input(|input| input.viewport().close_requested())
+            && self.tray.is_some()
+            && !win::quit_requested()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            win::hide_main_window();
+        }
         self.engine.poll();
         self.engine.poll_auto_start();
         self.engine.sync();

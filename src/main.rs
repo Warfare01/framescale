@@ -49,7 +49,7 @@ fn main() -> eframe::Result<()> {
         Ok(handle) => {
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
                 settings::log("deuxieme instance refusee");
-                win::alert("FrameScale est deja ouvert. Regarde la barre des taches.");
+                win::alert("FrameScale est deja ouvert. Regarde la zone de notification, a cote de l'heure.");
                 return Ok(());
             }
             Some(handle)

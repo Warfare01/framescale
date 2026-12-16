@@ -1,11 +1,12 @@
 // Win32 helpers: window list, exe name, monitors, borderless mode, key names.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use anyhow::{anyhow, Result};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, HINSTANCE, HWND, LPARAM, MAX_PATH, POINT, RECT,
+    BOOL, CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
@@ -20,8 +21,11 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -683,4 +687,249 @@ pub fn hotkey_choices() -> Vec<(u32, String)> {
         list.push((vk, key_name(vk)));
     }
     list
+}
+
+// ---- Icon next to the clock ----
+
+/// Tray callback message, WM_APP + 1.
+const WM_TRAY: u32 = 0x8000 + 1;
+const TRAY_OPEN: u32 = 1;
+const TRAY_QUIT: u32 = 2;
+
+/// Window of the settings UI: the tray menu shows it again.
+static TRAY_MAIN: AtomicIsize = AtomicIsize::new(0);
+/// Set when the user picks `Quitter` in the tray menu.
+static TRAY_QUIT_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// True once `Quitter` was picked in the tray menu. The window handler then
+/// lets the close request pass instead of hiding the window again.
+pub fn quit_requested() -> bool {
+    TRAY_QUIT_ASKED.load(Ordering::SeqCst)
+}
+
+fn tray_main_window() -> Option<HWND> {
+    let raw = TRAY_MAIN.load(Ordering::SeqCst);
+    (raw != 0).then_some(HWND(raw as *mut c_void))
+}
+
+/// Hide the settings window: the tray icon shows it again. The window library
+/// is not told, so a later show stays possible from outside the window loop.
+pub fn hide_main_window() {
+    if let Some(hwnd) = tray_main_window() {
+        unsafe {
+            if IsWindow(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+fn tray_show_main() {
+    let Some(hwnd) = tray_main_window() else {
+        return;
+    };
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+fn tray_quit() {
+    TRAY_QUIT_ASKED.store(true, Ordering::SeqCst);
+    if let Some(hwnd) = tray_main_window() {
+        unsafe {
+            // A hidden window gets no repaint, and the window library then
+            // never sees the close request. Show it for the time it takes to
+            // close: no button press is sent to it.
+            if IsWindow(hwnd).as_bool() && !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            let event = (lparam.0 as u32) & 0xFFFF;
+            if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
+                tray_show_main();
+            } else if event == WM_RBUTTONUP {
+                if let Ok(menu) = CreatePopupMenu() {
+                    let _ = AppendMenuW(menu, MF_STRING, TRAY_OPEN as usize, w!("Ouvrir FrameScale"));
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT as usize, w!("Quitter FrameScale"));
+                    let mut point = POINT::default();
+                    let _ = GetCursorPos(&mut point);
+                    let _ = SetForegroundWindow(hwnd);
+                    let choice = TrackPopupMenu(
+                        menu,
+                        TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                        point.x,
+                        point.y,
+                        0,
+                        hwnd,
+                        None,
+                    )
+                    .0 as u32;
+                    let _ = DestroyMenu(menu);
+                    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+                    if choice == TRAY_OPEN {
+                        tray_show_main();
+                    } else if choice == TRAY_QUIT {
+                        tray_quit();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        // Same two actions without the menu: the tray window tests use them.
+        WM_COMMAND => {
+            match wparam.0 as u32 & 0xFFFF {
+                TRAY_OPEN => tray_show_main(),
+                TRAY_QUIT => tray_quit(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn find_main_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let found = &mut *(lparam.0 as *mut Option<HWND>);
+    if found.is_some() {
+        return BOOL(0);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid != GetCurrentProcessId() {
+        return BOOL(1);
+    }
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 || len > 64 {
+        return BOOL(1);
+    }
+    let mut buffer = [0u16; 65];
+    let written = GetWindowTextW(hwnd, &mut buffer);
+    if String::from_utf16_lossy(&buffer[..written.max(0) as usize]) == "FrameScale" {
+        *found = Some(hwnd);
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+/// Icon of FrameScale in the notification area, next to the clock.
+pub struct TrayIcon {
+    hwnd: HWND,
+    icon: HICON,
+    main: HWND,
+}
+
+impl TrayIcon {
+    pub fn create() -> Result<Self> {
+        let mut found: Option<HWND> = None;
+        unsafe {
+            let _ = EnumWindows(
+                Some(find_main_proc),
+                LPARAM(&mut found as *mut Option<HWND> as isize),
+            );
+        }
+        let main = found.ok_or_else(|| anyhow!("fenetre principale introuvable"))?;
+        TRAY_MAIN.store(main.0 as isize, Ordering::SeqCst);
+
+        let hinstance = unsafe { GetModuleHandleW(None) }?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            hInstance: HINSTANCE(hinstance.0),
+            lpszClassName: w!("FrameScaleTray"),
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&class) };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("FrameScaleTray"),
+                w!("FrameScale tray"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                HWND::default(),
+                HMENU::default(),
+                HINSTANCE(hinstance.0),
+                None,
+            )
+        }
+        .map_err(|e| anyhow!("fenetre de la zone de notification impossible : {e}"))?;
+
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        #[allow(clippy::manual_dangling_ptr)]
+        let icon_name = PCWSTR(1 as *const u16);
+        let raw_icon = unsafe {
+            LoadImageW(
+                HINSTANCE(hinstance.0),
+                icon_name,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )
+        }
+        .map_err(|e| anyhow!("icone de la zone de notification introuvable : {e}"))?;
+        let icon = HICON(raw_icon.0);
+
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: icon,
+            ..Default::default()
+        };
+        for (slot, unit) in data.szTip.iter_mut().zip("FrameScale".encode_utf16()) {
+            *slot = unit;
+        }
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
+        if !added.as_bool() {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+                let _ = DestroyIcon(icon);
+            }
+            return Err(anyhow!("icone de la zone de notification refusee par Windows"));
+        }
+        Ok(Self { hwnd, icon, main })
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        unsafe {
+            let data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                ..Default::default()
+            };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            let _ = DestroyWindow(self.hwnd);
+            if let Ok(module) = GetModuleHandleW(None) {
+                let _ = UnregisterClassW(w!("FrameScaleTray"), HINSTANCE(module.0));
+            }
+            let _ = DestroyIcon(self.icon);
+        }
+        if TRAY_MAIN.load(Ordering::SeqCst) == self.main.0 as isize {
+            TRAY_MAIN.store(0, Ordering::SeqCst);
+        }
+    }
 }
