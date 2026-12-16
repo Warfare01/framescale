@@ -316,7 +316,7 @@ impl FrameScaleApp {
             )
             .on_hover_text("Affutage du filtre. 0 = doux, 1 = tres net.");
         } else {
-            ui.label("Le mode entier n'utilise pas de nettete.");
+            ui.label("Ce mode n'utilise pas de nettete.");
         }
 
         ui.add_space(6.0);

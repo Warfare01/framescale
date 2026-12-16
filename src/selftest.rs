@@ -722,6 +722,7 @@ fn slug(mode: ScaleMode) -> &'static str {
         ScaleMode::SharpBilinear => "sharp-bilinear",
         ScaleMode::BicubicCas => "bicubic-cas-approx",
         ScaleMode::Cas => "cas-amd",
+        ScaleMode::Xbr => "xbr",
     }
 }
 
@@ -742,6 +743,18 @@ fn create_source(device: &Device) -> Result<Source> {
             data[index + 1] = block;
             data[index + 2] = gradient;
             data[index + 3] = 255;
+            if y >= SRC_H * 2 / 3 {
+                // Flat diagonal stripes: the case of the 2D filter (xBR).
+                let band = ((x + y) / 8) % 2 == 0;
+                let (r, g, b) = if band {
+                    (250u8, 240u8, 230u8)
+                } else {
+                    (30u8, 50u8, 120u8)
+                };
+                data[index] = r;
+                data[index + 1] = g;
+                data[index + 2] = b;
+            }
         }
     }
     let desc = D3D11_TEXTURE2D_DESC {

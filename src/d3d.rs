@@ -333,6 +333,7 @@ pub struct Scaler {
     ps_cas: ID3D11PixelShader,
     ps_sharp: ID3D11PixelShader,
     ps_bicubic: ID3D11PixelShader,
+    ps_xbr: ID3D11PixelShader,
     ps_blend: ID3D11PixelShader,
     sampler_lin: ID3D11SamplerState,
     sampler_point: ID3D11SamplerState,
@@ -377,6 +378,7 @@ impl Scaler {
         let ps_cas = compile(&src, "PSCas", "ps_5_0")?;
         let ps_sharp = compile(&src, "PSSharpBilinear", "ps_5_0")?;
         let ps_bicubic = compile(&src, "PSBicubicCas", "ps_5_0")?;
+        let ps_xbr = compile(&src, "PSXbr", "ps_5_0")?;
         let ps_blend = compile(&src, "PSBlend", "ps_5_0")?;
 
         let make_sampler = |filter: D3D11_FILTER| -> Result<ID3D11SamplerState> {
@@ -427,6 +429,7 @@ impl Scaler {
                 ps_cas: make_ps(&ps_cas)?,
                 ps_sharp: make_ps(&ps_sharp)?,
                 ps_bicubic: make_ps(&ps_bicubic)?,
+                ps_xbr: make_ps(&ps_xbr)?,
                 ps_blend: make_ps(&ps_blend)?,
                 sampler_lin: make_sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR)?,
                 sampler_point: make_sampler(D3D11_FILTER_MIN_MAG_MIP_POINT)?,
@@ -523,6 +526,7 @@ impl Scaler {
                 ScaleMode::Cas => (&self.ps_cas, &self.sampler_lin),
                 ScaleMode::SharpBilinear => (&self.ps_sharp, &self.sampler_lin),
                 ScaleMode::BicubicCas => (&self.ps_bicubic, &self.sampler_lin),
+                ScaleMode::Xbr => (&self.ps_xbr, &self.sampler_point),
                 ScaleMode::Fsr1 => (&self.ps_easu, &self.sampler_lin),
             };
             self.render_pass(

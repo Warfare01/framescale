@@ -15,6 +15,8 @@ pub enum ScaleMode {
     BicubicCas,
     /// AMD FidelityFX CAS sharpening, after a Lanczos upscale.
     Cas,
+    /// xBR-lv2 by Hyllian, for 2D and pixel art.
+    Xbr,
 }
 
 /// How the picture fills the overlay.
@@ -38,7 +40,7 @@ impl AspectMode {
 }
 
 impl ScaleMode {
-    pub const ALL: [ScaleMode; 7] = [
+    pub const ALL: [ScaleMode; 8] = [
         ScaleMode::Integer,
         ScaleMode::Lanczos,
         ScaleMode::Fsr1,
@@ -46,6 +48,7 @@ impl ScaleMode {
         ScaleMode::SharpBilinear,
         ScaleMode::BicubicCas,
         ScaleMode::Cas,
+        ScaleMode::Xbr,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +60,7 @@ impl ScaleMode {
             ScaleMode::SharpBilinear => "Sharp bilinear",
             ScaleMode::BicubicCas => "Bicubic + CAS (approx.)",
             ScaleMode::Cas => "CAS (AMD)",
+            ScaleMode::Xbr => "xBR (2D, pixel art)",
         }
     }
 
@@ -84,11 +88,14 @@ impl ScaleMode {
             ScaleMode::Cas => {
                 "Agrandissement Lanczos2 puis affutage adaptatif d'AMD (FidelityFX CAS, code MIT non modifie). Net, tres rapide, presque pas de halo."
             }
+            ScaleMode::Xbr => {
+                "Pour la 2D et la pixel art : detecte les contours et arrondit les coins des pixels. Les aplats restent nets, les diagonales deviennent lisses."
+            }
         }
     }
 
     pub fn needs_sharpness(self) -> bool {
-        !matches!(self, ScaleMode::Integer)
+        !matches!(self, ScaleMode::Integer | ScaleMode::Xbr)
     }
 
     /// The integer filter keeps its own integer ratio and ignores the aspect mode.

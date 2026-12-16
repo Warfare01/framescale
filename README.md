@@ -14,12 +14,13 @@
 
 FrameScale est une application Windows pour les jeux qui n'ont pas de vrai plein ecran ou qui tournent en resolution basse. Elle capture la fenetre du jeu, l'agrandit avec un filtre de qualite et l'affiche en plein ecran sans bordure. Un panneau discret montre les images par seconde reelles, en haut a droite du jeu.
 
-- **Plusieurs filtres d'agrandissement** : FSR 1 (AMD), CAS (AMD), NIS, Lanczos2, Integer, Sharp bilinear.
+- **Plusieurs filtres d'agrandissement** : FSR 1 (AMD), CAS (AMD), NIS, Lanczos2, Integer, Sharp bilinear, xBR pour la 2D et le pixel art.
 - **Generation d'images (experimentale)** : ajoute une image entre deux images quand le jeu est plus lent que l'ecran.
 - **Panneau en jeu** (`Ctrl+Alt+O`) : images par seconde, temps par image, images du jeu, images ajoutees, frequence de l'ecran, minimum du jeu sur 10 s, courbe.
 - **Dix prereglages** prets a l'emploi, et tes propres presets.
 - **Profils par jeu** : chaque jeu retrouve ses reglages.
 - **Raccourcis globaux** : le jeu garde la souris et le clavier.
+- **Zone de notification** : fermer la fenetre ne quitte pas, FrameScale reste pres de l'horloge.
 - **Leger** : environ 100 Mo de memoire, rien a installer a cote du pilote graphique.
 - **Libre et gratuit (GPL-3.0)** : le code est public. Une copie doit rester libre et gratuite aussi.
 
@@ -47,6 +48,7 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
   - `CAS (AMD)` : agrandissement Lanczos2, puis l'affutage adaptatif au contraste d'AMD (FidelityFX CAS, code MIT non modifie dans `third_party/raw/ffx_cas.h`).
   - `Sharp bilinear` : bilinear dont le poids est pousse vers le texel le plus proche. Bon pour la pixel art et les jeux 2D.
   - `Bicubic + CAS` : Catmull-Rom (plus net que Lanczos) suivi d'un affutage adaptatif au contraste, dans l'esprit de CAS.
+  - `xBR (2D, pixel art)` : detecte les contours entre pixels et arrondit les coins des pixels. Les aplats restent nets et les diagonales deviennent lisses au lieu d'escaliers. Portage du shader xBR-lv2 de Hyllian (MIT), reecrit pour ce filtre en une passe.
 - **Choix de la carte graphique** : le calcul peut tourner sur la carte dediee ou sur la puce integree. Utile sur un portable ou le jeu tourne sur la puce.
 - **Cadrage** : remplir l'ecran, ou conserver le ratio avec des bandes noires.
 - **Ecran de sortie** : l'overlay peut aller sur un autre ecran que celui du jeu.
@@ -165,7 +167,7 @@ Pour verifier l'installation sans lancer l'interface :
 .\target\release\framescale.exe --selftest
 ```
 
-Ce mode liste les cartes graphiques, compile les shaders, agrandit une image de test avec les six methodes, capture une petite fenetre de test, puis ecrit les resultats en images `.bmp` dans `%TEMP%\framescale-selftest`.
+Ce mode liste les cartes graphiques, compile les shaders, agrandit une image de test avec toutes les methodes, capture une petite fenetre de test, puis ecrit les resultats en images `.bmp` dans `%TEMP%\framescale-selftest`.
 
 Pour voir ce que fait le programme sans jeu :
 
@@ -202,13 +204,12 @@ Les utiliser demanderait une injection dans le jeu, comme le fait OptiScaler. C'
 
 ## Ce qui vient de Lossless Scaling, et ce qui ne peut pas en venir
 
-Refait ici, ecrit dans ce depot : tous les filtres ci-dessus, le cadrage, la capture de fenetre, le plein ecran sans bordure, les raccourcis, les profils par jeu, le choix de l'ecran, le tearing et la base de generation d'images.
+Refait ici, ecrit dans ce depot : tous les filtres ci-dessus (dont xBR, d'apres le shader xBR-lv2 de Hyllian, licence MIT), le cadrage, la capture de fenetre, le plein ecran sans bordure, les raccourcis, les profils par jeu, le choix de l'ecran, le tearing et la base de generation d'images.
 
 Pas repris, et pourquoi :
 
 - **LS1** : filtre maison de Lossless Scaling, ferme. Rien a reprendre sans copier.
 - **Le modele LSFG** : le modele de generation d'images est proprietaire. `lsfg-vk` le charge depuis `Lossless.dll` de ton installation ; ce n'est pas une source libre, et sa licence est CC BY-NC-ND.
-- **xBR** : algorithme public, mais un port correct en HLSL est un travail a part entiere. Il est absent pour l'instant, et rien n'est etiquete xBR.
 - **Anime4K** : les shaders sont en GLSL sous licence MIT. Le port en HLSL reste a faire, il n'est pas commence.
 - **Interface, icone, textes** : refaits ici, pas copies.
 
@@ -218,7 +219,7 @@ Pas repris, et pourquoi :
 - La generation d'images reste un fondu simple entre deux images, sans modele de mouvement.
 - `NIS` reprend l'algorithme d'affutage NVSharpen de NVIDIA Image Scaling, rewrite en pixel shader (`PSNvSharpen`). L'agrandissement, lui, utilise notre Lanczos2 : le noyau a 6 phases du SDK n'est pas encore repris.
 - `Bicubic + CAS` est une version simple de CAS, pas le code d'AMD.
-- xBR, Anime4K et LS1 ne sont pas disponibles.
+- Anime4K et LS1 ne sont pas disponibles.
 - Le rendu fait un seul passage par image, sans vecteurs de mouvement. FSR 1 est un filtre spatial, c'est donc le cas normal.
 - Pas de gestion du changement de resolution du moniteur en cours de route.
 
@@ -227,3 +228,4 @@ Pas repris, et pourquoi :
 Le code de ce depot est sous licence GNU GPL v3 (voir `LICENSE`). Tu peux l'utiliser et le partager librement. Une version modifiee que tu distribues doit rester sous la meme licence, avec son code source. Une copie fermee ou payante n'est pas permise. Les versions publiees jusqu'a 0.1.5 etaient sous licence MIT.
 Les fichiers `third_party/raw/ffx_a.h`, `third_party/raw/ffx_fsr1.h` et `third_party/raw/ffx_cas.h` viennent de FidelityFX FSR 1 et FidelityFX CAS (AMD, licence MIT, texte inclus dans les fichiers).
 L'affutage NIS suit l'algorithme NVSharpen de NVIDIA Image Scaling (NVIDIA, licence MIT) : fenetre de luma 5x5, carte de contours et quatre directions. Le code HLSL est ecrit ici, sans copie du fichier du SDK.
+Le filtre xBR est un portage en HLSL du shader xBR-lv2 de Hyllian (Copyright (C) 2011-2016 Hyllian, licence MIT, avec des idees du shader SABR de Joshua Street), adapte a la passe unique de FrameScale.

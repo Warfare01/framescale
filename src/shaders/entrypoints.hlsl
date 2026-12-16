@@ -232,3 +232,144 @@ float4 PSNvSharpen(VSOut i) : SV_Target
     float4 colour = srcTex.SampleLevel(linSamp, i.uv, 0);
     return float4(saturate(colour.rgb + usm), colour.a);
 }
+
+// ---------------------------------------------------------------- xBR
+
+// xBR-lv2 for 2D and pixel art. Around each source pixel it measures the
+// edges, then rounds the corners of the pixel with its neighbours when an
+// edge is diagonal: solid colour blocks stay solid, diagonals become smooth
+// steps instead of stairs. One texel of the source is kept sharply defined.
+//
+// Port of Hyllian's xBR-lv2 shader (MIT, Copyright (C) 2011-2016 Hyllian,
+// sergiogdb@gmail.com; ideas from the SABR shader by Joshua Street),
+// rewritten for this single-pass pipeline. The scale comes from the viewport,
+// so the corner size follows any screen size.
+
+static const float3 XBR_W = float3(14.352, 28.176, 5.472);
+
+// Size of the difference, and 1 where the two values differ at all.
+float4 XbrDf(float4 a, float4 b) { return abs(a - b); }
+float4 XbrDiff(float4 a, float4 b) { return step(1e-5, abs(a - b)); }
+float4 XbrEq(float4 a, float4 b) { return step(XbrDf(a, b), float4(15.0, 15.0, 15.0, 15.0)); }
+float4 XbrNeq(float4 a, float4 b) { return 1.0 - XbrEq(a, b); }
+
+float4 XbrWd(float4 a, float4 b, float4 c, float4 d, float4 e, float4 f, float4 g, float4 h)
+{
+    return XbrDf(a, b) + XbrDf(a, c) + XbrDf(d, e) + XbrDf(d, f) + 4.0 * XbrDf(g, h);
+}
+
+float XbrCdf(float3 a, float3 b)
+{
+    float3 v = abs(a - b);
+    return v.r + v.g + v.b;
+}
+
+float3 XbrTexel(float2 base, float2 off)
+{
+    return srcTex.SampleLevel(pointSamp, (base + off + 0.5) / texSize, 0).rgb;
+}
+
+float4 PSXbr(VSOut i) : SV_Target
+{
+    float2 srcPos = srcOrigin + i.uv * srcSize;
+    float2 base = floor(srcPos);
+    float2 fp = srcPos - base;
+
+    // Destination pixels per source pixel. Same on both axes with a kept ratio.
+    float scale = max(0.5 * (dstSize.x / max(srcSize.x, 1.0) + dstSize.y / max(srcSize.y, 1.0)), 1.0);
+    float4 delta   = 1.0 / scale;
+    float4 delta_l = float4(0.5, 1.0, 0.5, 1.0) * delta;
+    float4 delta_u = delta_l.yxwz;
+
+    float3 A1 = XbrTexel(base, float2(-1, -2));
+    float3 B1 = XbrTexel(base, float2( 0, -2));
+    float3 C1 = XbrTexel(base, float2( 1, -2));
+    float3 A  = XbrTexel(base, float2(-1, -1));
+    float3 B  = XbrTexel(base, float2( 0, -1));
+    float3 C  = XbrTexel(base, float2( 1, -1));
+    float3 D  = XbrTexel(base, float2(-1,  0));
+    float3 E  = XbrTexel(base, float2( 0,  0));
+    float3 F  = XbrTexel(base, float2( 1,  0));
+    float3 G  = XbrTexel(base, float2(-1,  1));
+    float3 H  = XbrTexel(base, float2( 0,  1));
+    float3 I  = XbrTexel(base, float2( 1,  1));
+    float3 G5 = XbrTexel(base, float2(-1,  2));
+    float3 H5 = XbrTexel(base, float2( 0,  2));
+    float3 I5 = XbrTexel(base, float2( 1,  2));
+    float3 A0 = XbrTexel(base, float2(-2, -1));
+    float3 D0 = XbrTexel(base, float2(-2,  0));
+    float3 G0 = XbrTexel(base, float2(-2,  1));
+    float3 C4 = XbrTexel(base, float2( 2, -1));
+    float3 F4 = XbrTexel(base, float2( 2,  0));
+    float3 I4 = XbrTexel(base, float2( 2,  1));
+
+    float4 b = float4(dot(B, XBR_W), dot(D, XBR_W), dot(H, XBR_W), dot(F, XBR_W));
+    float4 c = float4(dot(C, XBR_W), dot(A, XBR_W), dot(G, XBR_W), dot(I, XBR_W));
+    float4 d = b.yzwx;
+    float4 e = dot(E, XBR_W);
+    float4 f = b.wxyz;
+    float4 g = c.zwxy;
+    float4 h = b.zwxy;
+    float4 i2 = c.wxyz;
+    float4 i4 = float4(dot(I4, XBR_W), dot(C1, XBR_W), dot(A0, XBR_W), dot(G5, XBR_W));
+    float4 i5 = float4(dot(I5, XBR_W), dot(C4, XBR_W), dot(A1, XBR_W), dot(G0, XBR_W));
+    float4 h5 = float4(dot(H5, XBR_W), dot(F4, XBR_W), dot(B1, XBR_W), dot(D0, XBR_W));
+    float4 f4 = h5.yzwx;
+
+    // Straight lines under which the corner blend happens.
+    float4 Ao = float4( 1.0, -1.0, -1.0,  1.0);
+    float4 Bo = float4( 1.0,  1.0, -1.0, -1.0);
+    float4 Co = float4( 1.5,  0.5, -0.5,  0.5);
+    float4 Ax = float4( 1.0, -1.0, -1.0,  1.0);
+    float4 Bx = float4( 0.5,  2.0, -0.5, -2.0);
+    float4 Cx = float4( 1.0,  1.0, -0.5,  0.0);
+    float4 Ay = float4( 1.0, -1.0, -1.0,  1.0);
+    float4 By = float4( 2.0,  0.5, -2.0, -0.5);
+    float4 Cy = float4( 2.0,  0.0, -1.0,  0.5);
+    float4 Ci = 0.25;
+
+    float4 fx   = Ao * fp.y + Bo * fp.x;
+    float4 fx_l = Ax * fp.y + Bx * fp.x;
+    float4 fx_u = Ay * fp.y + By * fp.x;
+
+    // Edge detection rule, with the lv2 corner protection.
+    float4 irlv0 = XbrDiff(e, f) * XbrDiff(e, h);
+    float4 irlv1 = irlv0 * (XbrNeq(f, b) * XbrNeq(f, c) + XbrNeq(h, d) * XbrNeq(h, g)
+                 + XbrEq(e, i2) * (XbrNeq(f, f4) * XbrNeq(f, i4) + XbrNeq(h, h5) * XbrNeq(h, i5))
+                 + XbrEq(e, g) + XbrEq(e, c));
+    float4 irlv2l = XbrDiff(e, g) * XbrDiff(d, g);
+    float4 irlv2u = XbrDiff(e, c) * XbrDiff(b, c);
+
+    float4 fx45i = saturate((fx   + delta   - Co - Ci) / (2.0 * delta));
+    float4 fx45  = saturate((fx   + delta   - Co     ) / (2.0 * delta));
+    float4 fx30  = saturate((fx_l + delta_l - Cx     ) / (2.0 * delta_l));
+    float4 fx60  = saturate((fx_u + delta_u - Cy     ) / (2.0 * delta_u));
+
+    float4 wd1 = XbrWd(e, c, g, i2, h5, f4, h, f);
+    float4 wd2 = XbrWd(h, d, i5, f, i4, b, e, i2);
+
+    float4 edri  = step(wd1, wd2) * irlv0;
+    float4 edr   = step(wd1 + 0.1, wd2) * step(0.5, irlv1);
+    float4 edr_l = step(2.0 * XbrDf(f, g), XbrDf(h, c)) * irlv2l * edr;
+    float4 edr_u = step(2.0 * XbrDf(h, c), XbrDf(f, g)) * irlv2u * edr;
+
+    fx45  = edr   * fx45;
+    fx30  = edr_l * fx30;
+    fx60  = edr_u * fx60;
+    fx45i = edri  * fx45i;
+
+    float4 px = step(XbrDf(e, f), XbrDf(e, h));
+
+    float4 maximos = max(max(fx30, fx60), max(fx45, fx45i));
+
+    float3 res1 = E;
+    res1 = lerp(res1, lerp(H, F, px.x), maximos.x);
+    res1 = lerp(res1, lerp(B, D, px.z), maximos.z);
+
+    float3 res2 = E;
+    res2 = lerp(res2, lerp(F, B, px.y), maximos.y);
+    res2 = lerp(res2, lerp(D, H, px.w), maximos.w);
+
+    float3 res = lerp(res1, res2, step(XbrCdf(E, res1), XbrCdf(E, res2)));
+    return float4(res, 1.0);
+}
