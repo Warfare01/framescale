@@ -8,6 +8,10 @@ A chaque ajout ou modification : faire un commit et un `git push` sur `main` du 
 Meme regle pour les fichiers joints a la release : quand l'installateur ou l'exe change,
 remplacer l'ancien fichier joint de la release en cours (`v2.0.0`).
 
+Depuis la 2.0, chaque amelioration sort dans une nouvelle release : on monte la version
+(2.0.1, 2.0.2, ...), on construit l'exe et l'installateur, on pousse, puis on cree la
+release avec les deux fichiers joints. Les anciennes releases ont ete retirees.
+
 ## Langue
 
 Repondre en francais simple. Phrases courtes. Une idee par phrase.
