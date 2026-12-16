@@ -1,15 +1,44 @@
-<img src="assets/logo.png" alt="FrameScale" width="128">
+<p align="center">
+  <img src="assets/logo.png" alt="FrameScale" width="120">
+</p>
 
-# FrameScale
+<h1 align="center">FrameScale</h1>
 
-Base d'une application Windows qui agrandit la fenetre d'un jeu et l'affiche en plein ecran sans bordure.
+<p align="center">Agrandit la fenetre d'un jeu et l'affiche en plein ecran sans bordure, avec un panneau de compteurs en jeu.</p>
 
-Le projet est ecrit en Rust et ne partage aucun code avec Lossless Scaling. Il reprend des techniques publiques : mise a l'echelle par filtre, capture de fenetre par l'API Windows, et profils par jeu.
+<p align="center">
+  <a href="https://github.com/Warfare01/framescale/releases/latest"><b>Telecharger la derniere version</b></a>
+</p>
+
+![Interface de FrameScale](assets/screenshot-app.png)
+
+FrameScale est une application Windows pour les jeux qui n'ont pas de vrai plein ecran ou qui tournent en resolution basse. Elle capture la fenetre du jeu, l'agrandit avec un filtre de qualite et l'affiche en plein ecran sans bordure. Un panneau discret montre les images par seconde reelles, en haut a droite du jeu.
+
+- **Plusieurs filtres d'agrandissement** : FSR 1 (AMD), CAS (AMD), NIS, Lanczos2, Integer, Sharp bilinear.
+- **Generation d'images (experimentale)** : ajoute une image entre deux images quand le jeu est plus lent que l'ecran.
+- **Panneau en jeu** (`Ctrl+Alt+O`) : images par seconde, temps par image, images du jeu, images ajoutees, frequence de l'ecran, courbe.
+- **Dix prereglages** prets a l'emploi, et tes propres presets.
+- **Profils par jeu** : chaque jeu retrouve ses reglages.
+- **Raccourcis globaux** : le jeu garde la souris et le clavier.
+- **Leger** : environ 100 Mo de memoire, rien a installer a cote du pilote graphique.
+
+| Panneau en jeu |
+|---|
+| ![Panneau des compteurs](assets/screenshot-panel.png) |
+
+## Demarrage rapide
+
+1. Telecharge `FrameScale-Setup.exe` dans la [derniere release](https://github.com/Warfare01/framescale/releases/latest), puis installe-le.
+2. Mets le jeu en mode fenetre.
+3. Ouvre FrameScale, choisis la fenetre du jeu dans la liste, choisis un prereglage, puis clique sur `Demarrer`.
+4. `Ctrl+Alt+O` affiche les compteurs. `Ctrl+Alt+S` demarre ou arrete. `Ctrl+Alt+P` passe au prereglage suivant.
+
+La suite dit ce que fait chaque fonction et comment le projet est construit. Le code est en Rust et ne partage aucun code avec Lossless Scaling. Il reprend des techniques publiques : mise a l'echelle par filtre, capture de fenetre par l'API Windows, et profils par jeu.
 
 ## Ce qui marche
 
 - **Capture de fenetre** avec Windows Graphics Capture (Windows 10 1803 ou plus recent). La capture vise la fenetre, pas l'ecran : l'overlay ne se capture pas lui-meme et le jeu peut etre recouvert.
-- **Mise a l'echelle** par six methodes :
+- **Mise a l'echelle** par plusieurs methodes :
   - `Integer` : plus proche voisin, rapport entier, image centree avec bandes noires.
   - `Lanczos2` : filtre fenetre-sinc 4x4.
   - `FSR 1` : EASU puis RCAS, code officiel AMD (MIT) dans `third_party/raw/ffx_fsr1.h`.
@@ -76,9 +105,9 @@ Pour garder tes propres reglages : ecris un nom dans le champ, puis clique sur `
 
 La generation d'images d'AMD et de NVIDIA (Fluid Motion Frames, Smooth Motion, DLSS 3) tourne dans le pilote et demande des vecteurs de mouvement. Ici, l'image ajoutee est un fondu entre deux images capturees, avec un garde-fou contre le dedoublement. Ce n'est pas leur algorithme.
 
-## Logo
+## Logo et captures
 
-Le logo est dans `assets`. `assets/logo.png` sert au README, et `assets/framescale.ico` sert a l'installateur (icone du programme et de la desinstallation).
+Le logo est dans `assets`. `assets/logo.png` sert au README, et `assets/framescale.ico` sert a l'installateur (icone du programme et de la desinstallation). Les captures du README sont `assets/screenshot-app.png` (interface) et `assets/screenshot-panel.png` (panneau en jeu).
 
 Pour le refaire apres avoir change l'image source :
 
@@ -184,7 +213,7 @@ Pas repris, et pourquoi :
 ## Limites connues
 
 - Un jeu en **plein ecran exclusif** n'est pas capturable : le mettre en plein ecran fenetre.
-- Pas de generation d'images. C'est la partie la plus dure et elle n'est pas commencee.
+- La generation d'images reste un fondu simple entre deux images, sans modele de mouvement.
 - `NIS` reprend l'algorithme d'affutage NVSharpen de NVIDIA Image Scaling, rewrite en pixel shader (`PSNvSharpen`). L'agrandissement, lui, utilise notre Lanczos2 : le noyau a 6 phases du SDK n'est pas encore repris.
 - `Bicubic + CAS` est une version simple de CAS, pas le code d'AMD.
 - xBR, Anime4K et LS1 ne sont pas disponibles.
