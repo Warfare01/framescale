@@ -16,7 +16,7 @@ FrameScale est une application Windows pour les jeux qui n'ont pas de vrai plein
 
 - **Plusieurs filtres d'agrandissement** : FSR 1 (AMD), CAS (AMD), NIS, Lanczos2, Integer, Sharp bilinear.
 - **Generation d'images (experimentale)** : ajoute une image entre deux images quand le jeu est plus lent que l'ecran.
-- **Panneau en jeu** (`Ctrl+Alt+O`) : images par seconde, temps par image, images du jeu, images ajoutees, frequence de l'ecran, courbe.
+- **Panneau en jeu** (`Ctrl+Alt+O`) : images par seconde, temps par image, images du jeu, images ajoutees, frequence de l'ecran, minimum du jeu sur 10 s, courbe.
 - **Dix prereglages** prets a l'emploi, et tes propres presets.
 - **Profils par jeu** : chaque jeu retrouve ses reglages.
 - **Raccourcis globaux** : le jeu garde la souris et le clavier.
@@ -53,7 +53,7 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
 - **Tearing** : option pour presenter sans synchronisation verticale.
 - **Plein ecran sans bordure** : la fenetre du jeu recoit un style popup et couvre son moniteur. Le style d'origine est rendu a l'arret.
 - **Generation d'images (experimentale)** : l'overlay presente deux images par image capturee. La seconde est un fondu entre les deux dernieres captures. Il n'y a pas encore de modele de mouvement : c'est la base qui permet de regler la cadence et la latence.
-- **Panneau en jeu** : `Ctrl+Alt+O` affiche un panneau sombre en haut a droite du jeu, dans l'esprit du panneau de performance des pilotes AMD. Il donne les images par seconde en grand, le temps reel entre deux images en millisecondes, les images du jeu, les images generees et la frequence de l'ecran, puis une courbe remplie des dernieres secondes, le filtre actif, la taille capturee et le preset en cours. La souris et le clavier traversent l'image agrandie et le panneau : le jeu les garde. Lui et l'image se remettent devant les autres fenetres quand le jeu change la sienne.
+- **Panneau en jeu** : `Ctrl+Alt+O` affiche un panneau sombre en haut a droite du jeu, dans l'esprit du panneau de performance des pilotes AMD. Il donne les images par seconde en grand, le temps reel entre deux images en millisecondes, les images du jeu, les images generees, la frequence de l'ecran et le minimum du jeu sur les dix dernieres secondes (pour voir une chute que la moyenne cache), puis une courbe remplie des dernieres secondes, le filtre actif, la taille capturee et le preset en cours. La souris et le clavier traversent l'image agrandie et le panneau : le jeu les garde. Lui et l'image se remettent devant les autres fenetres quand le jeu change la sienne.
 
   Les chiffres viennent des horodatages des images que le jeu donne a la capture, sur une fenetre glissante d'une demi-seconde, assez courte pour montrer une chute. La lecture des images tourne dans son propre fil : un filtre lent ne change plus le chiffre du jeu. La synchronisation verticale et la vitesse de nos propres filtres ne changent donc plus le chiffre du jeu. Le grand nombre est la somme : images du jeu plus images ajoutees. Une file d'horodatages sans nouvelle image retombe a 0 au bout d'une demi-seconde, pour ne pas afficher un chiffre fige.
 

@@ -284,7 +284,7 @@ impl PairBuffers {
 struct HudData {
     fps: f32,
     frame_ms: f32,
-    rows: [(String, String); 3],
+    rows: [(String, String); 4],
     footer: String,
     history: Vec<f32>,
     /// Preset in use, shown on the right of the header.
@@ -298,6 +298,8 @@ struct PanelMetrics {
     total: f32,
     frame_ms: f32,
     hz: u32,
+    /// Lowest game rate over the last ten seconds. Zero when there is none yet.
+    min_base: f32,
     preset: String,
     footer: String,
 }
@@ -384,6 +386,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                             ("JEU".to_string(), String::new()),
                             ("GENEREES".to_string(), String::new()),
                             ("ECRAN".to_string(), String::new()),
+                            ("MINI 10 S".to_string(), String::new()),
                         ],
                         String::new(),
                         Vec::new(),
@@ -462,15 +465,15 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 FillRect(mem, &base, rule);
                 let _ = DeleteObject(HGDIOBJ(rule.0));
 
-                // Three figures under the graph.
+                // Four figures under the graph.
                 for (i, (label, value)) in rows.iter().enumerate() {
-                    let x = 20 + i as i32 * 132;
+                    let x = 20 + i as i32 * 96;
                     pick(font_small);
                     let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
-                    draw(label, x, 196, x + 124, 214);
+                    draw(label, x, 196, x + 92, 214);
                     pick(font_value);
                     let _ = SetTextColor(mem, COLORREF(PANEL_TEXT));
-                    draw(value, x, 210, x + 124, 234);
+                    draw(value, x, 210, x + 92, 234);
                 }
                 pick(font_small);
                 let _ = SetTextColor(mem, COLORREF(PANEL_LABEL));
@@ -621,6 +624,7 @@ impl StatsWindow {
             total,
             frame_ms,
             hz,
+            min_base,
             preset,
             footer,
         } = metrics;
@@ -632,6 +636,7 @@ impl StatsWindow {
                     ("JEU".to_string(), String::new()),
                     ("GENEREES".to_string(), String::new()),
                     ("ECRAN".to_string(), String::new()),
+                    ("MINI 10 S".to_string(), String::new()),
                 ],
                 footer: String::new(),
                 history: Vec::new(),
@@ -643,6 +648,11 @@ impl StatsWindow {
             hud.rows[1].1 = format!("{generated:.0} i/s");
             hud.rows[2].1 = if hz > 0 {
                 format!("{hz} Hz")
+            } else {
+                "-".to_string()
+            };
+            hud.rows[3].1 = if min_base > 0.5 {
+                format!("{min_base:.0} i/s")
             } else {
                 "-".to_string()
             };
@@ -677,6 +687,7 @@ pub fn stats_smoke() -> Result<String> {
         total: 90.0,
         frame_ms: 11.1,
         hz: 165,
+        min_base: 44.0,
         preset: "Lanczos2".to_string(),
         footer: "Lanczos2 · 1920x1080 · +1 image".to_string(),
     });
@@ -988,6 +999,10 @@ fn run(
             }
         };
 
+        // Game-rate samples of the last ten seconds, one every report: the
+        // lowest one tells about a dip that the average hides.
+        let mut base_samples: VecDeque<f32> = VecDeque::new();
+        const MIN_SAMPLES: usize = 40;
         let mut last_report = Instant::now();
         // The image and the panel go back in front every second, even when the
         // game moves its own window.
@@ -1213,12 +1228,24 @@ fn run(
                 }
                 if let Some(window) = stats.as_ref() {
                     let size = src_size;
+                    if base_fps > 0.5 {
+                        base_samples.push_back(base_fps);
+                        if base_samples.len() > MIN_SAMPLES {
+                            base_samples.pop_front();
+                        }
+                    }
+                    let min_base = base_samples
+                        .iter()
+                        .cloned()
+                        .fold(f32::INFINITY, f32::min);
+                    let min_base = if min_base.is_finite() { min_base } else { 0.0 };
                     window.update(PanelMetrics {
                         base: base_fps,
                         generated: generated_fps,
                         total: total_fps,
                         frame_ms,
                         hz,
+                        min_base,
                         preset: profile
                             .preset
                             .clone()
