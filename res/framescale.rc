@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "FrameScale"
             VALUE "FileDescription", "FrameScale, game window upscaler"
-            VALUE "FileVersion", "2.0.2"
+            VALUE "FileVersion", "2.0.3"
             VALUE "InternalName", "framescale"
             VALUE "LegalCopyright", "GPL-3.0-only"
             VALUE "OriginalFilename", "framescale.exe"
             VALUE "ProductName", "FrameScale"
-            VALUE "ProductVersion", "2.0.2"
+            VALUE "ProductVersion", "2.0.3"
         END
     END
     BLOCK "VarFileInfo"

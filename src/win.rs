@@ -32,6 +32,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// Wide string for the Win32 calls, with the final zero.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// Pixels of the icon stored in the exe, as RGBA. The window title bar and the
 /// taskbar use it, so they show the logo instead of a plain picture.
 pub fn icon_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
@@ -764,9 +769,24 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 tray_show_main();
             } else if event == WM_RBUTTONUP {
                 if let Ok(menu) = CreatePopupMenu() {
-                    let _ = AppendMenuW(menu, MF_STRING, TRAY_OPEN as usize, w!("Ouvrir FrameScale"));
+                    let lang = crate::lang::current();
+                    let open = wide(crate::lang::tr(
+                        lang,
+                        "Ouvrir FrameScale",
+                        "Open FrameScale",
+                        "Abrir FrameScale",
+                        "FrameScale öffnen",
+                    ));
+                    let quit = wide(crate::lang::tr(
+                        lang,
+                        "Quitter FrameScale",
+                        "Quit FrameScale",
+                        "Salir de FrameScale",
+                        "FrameScale beenden",
+                    ));
+                    let _ = AppendMenuW(menu, MF_STRING, TRAY_OPEN as usize, PCWSTR(open.as_ptr()));
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT as usize, w!("Quitter FrameScale"));
+                    let _ = AppendMenuW(menu, MF_STRING, TRAY_QUIT as usize, PCWSTR(quit.as_ptr()));
                     let mut point = POINT::default();
                     let _ = GetCursorPos(&mut point);
                     let _ = SetForegroundWindow(hwnd);

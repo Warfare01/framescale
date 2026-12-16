@@ -6,6 +6,7 @@ mod d3d;
 mod demo;
 mod engine;
 mod hotkeys;
+mod lang;
 mod overlay;
 mod selftest;
 mod settings;
@@ -19,6 +20,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 
 fn main() -> eframe::Result<()> {
     win::set_dpi_aware();
+    lang::set_current(settings::load().language);
 
     std::panic::set_hook(Box::new(|info| {
         settings::log(&format!("panic: {info}"));
@@ -49,7 +51,13 @@ fn main() -> eframe::Result<()> {
         Ok(handle) => {
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
                 settings::log("deuxieme instance refusee");
-                win::alert("FrameScale est deja ouvert. Regarde la zone de notification, a cote de l'heure.");
+                win::alert(lang::tr(
+                    lang::current(),
+                    "FrameScale est deja ouvert. Regarde la zone de notification, a cote de l'heure.",
+                    "FrameScale is already open. Look at the notification area, next to the clock.",
+                    "FrameScale ya esta abierto. Mira el area de notificacion, junto al reloj.",
+                    "FrameScale ist bereits offen. Schau im Infobereich neben der Uhr.",
+                ));
                 return Ok(());
             }
             Some(handle)

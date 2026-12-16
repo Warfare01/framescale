@@ -21,6 +21,7 @@ FrameScale est une application Windows pour les jeux qui n'ont pas de vrai plein
 - **Profils par jeu** : chaque jeu retrouve ses reglages.
 - **Raccourcis globaux** : le jeu garde la souris et le clavier.
 - **Zone de notification** : fermer la fenetre ne quitte pas, FrameScale reste pres de l'horloge.
+- **Quatre langues** : francais, anglais, espagnol et allemand, au choix dans l'application.
 - **Leger** : environ 100 Mo de memoire, rien a installer a cote du pilote graphique.
 - **Libre et gratuit (GPL-3.0)** : le code est public. Une copie doit rester libre et gratuite aussi.
 
@@ -66,6 +67,7 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
 - **Profils par jeu** : un profil par nom d'executable, enregistre dans `%APPDATA%\FrameScale\profiles.json`. La liste permet de charger un profil d'un clic. La derniere fenetre choisie est selectionnee au lancement. Le dernier preset applique est retenu : un jeu sans profil enregistre demarre avec lui, apres un redemarrage aussi.
 - **Demarrage automatique** : le traitement commence seul quand la fenetre du jeu choisi passe au premier plan.
 - **Zone de notification** : fermer la fenetre ne quitte pas. FrameScale reste dans la zone de notification, a cote de l'heure, et le traitement du jeu continue. Un clic sur l'icone rouvre la fenetre. Un clic droit propose `Ouvrir FrameScale` et `Quitter FrameScale`.
+- **Langue** : le selecteur de la section Application met toute l'interface en francais, anglais, espagnol ou allemand. Le choix est garde dans les reglages. Le panneau des compteurs et le menu de l'icone suivent aussi.
 - **Lancement avec Windows** : ajoute ou retire l'application de la liste de demarrage (cle `HKCU\...\Run`, valeur `FrameScale`).
 - **Reglages par defaut** : un bouton remet FSR 1, nettete 0,35 et la synchronisation verticale, sans enregistrer.
 - **Une seule instance** : un deuxieme lancement affiche un message et s'arrete, pour eviter deux overlays sur le meme jeu.

@@ -3,10 +3,10 @@
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
-
 use crate::hotkeys::{HotkeyAction, HotkeyListener};
+use crate::lang::{tr, Lang};
 use crate::overlay::{Overlay, OverlayStatus};
-use crate::settings::{self, HotkeySet, Profile, Settings};
+use crate::settings::{self, preset_display, HotkeySet, PresetChoice, Profile, Settings};
 use crate::win::{self, SavedWindowState, WinHandle, WindowRef};
 
 pub struct Engine {
@@ -23,17 +23,30 @@ pub struct Engine {
 
 impl Engine {
     pub fn new() -> Self {
+        let settings = settings::load();
+        let message = tr(
+            settings.language,
+            "Choisis la fenetre du jeu, puis clique sur Demarrer.",
+            "Choose the game window, then click Start.",
+            "Elige la ventana del juego y pulsa Iniciar.",
+            "Waehle das Spielfenster und klicke auf Start.",
+        )
+        .to_string();
         Self {
-            settings: settings::load(),
+            settings,
             target: None,
             profile: Profile::default(),
-            message: "Choisis la fenetre du jeu, puis clique sur Demarrer.".to_string(),
+            message,
             overlay: None,
             saved_window: None,
             hotkeys: None,
             hotkey_rx: None,
             bound_hotkeys: None,
         }
+    }
+
+    fn lang(&self) -> Lang {
+        self.settings.language
     }
 
     pub fn select(&mut self, window: WindowRef) {
@@ -57,7 +70,18 @@ impl Engine {
         };
         profile.exe = window.exe.clone();
         self.profile = profile;
-        self.message = format!("Fenetre choisie : {} ({})", window.title, window.exe);
+        self.message = format!(
+            "{}{} ({})",
+            tr(
+                self.lang(),
+                "Fenetre choisie : ",
+                "Window chosen: ",
+                "Ventana elegida: ",
+                "Fenster gewaehlt: ",
+            ),
+            window.title,
+            window.exe
+        );
         self.settings.last_exe = Some(window.exe.clone());
         if let Err(err) = settings::save(&self.settings) {
             settings::log(&format!("derniere fenetre non enregistree : {err:#}"));
@@ -78,7 +102,14 @@ impl Engine {
         let target = match &self.target {
             Some(target) => target.clone(),
             None => {
-                self.message = "Aucune fenetre choisie.".to_string();
+                self.message = tr(
+                    self.lang(),
+                    "Aucune fenetre choisie.",
+                    "No window chosen.",
+                    "Ninguna ventana elegida.",
+                    "Kein Fenster gewaehlt.",
+                )
+                .to_string();
                 return;
             }
         };
@@ -93,7 +124,16 @@ impl Engine {
                     std::thread::sleep(Duration::from_millis(150));
                 }
                 Err(err) => {
-                    self.message = format!("Plein ecran sans bordure impossible : {err}");
+                    self.message = format!(
+                        "{}{err}",
+                        tr(
+                            self.lang(),
+                            "Plein ecran sans bordure impossible : ",
+                            "Borderless fullscreen not possible: ",
+                            "Pantalla completa sin bordes imposible: ",
+                            "Randloser Vollbild nicht moeglich: ",
+                        )
+                    );
                     return;
                 }
             }
@@ -103,13 +143,29 @@ impl Engine {
             Ok(overlay) => {
                 self.overlay = Some(overlay);
                 self.message = format!(
-                    "Capture de {} — {}",
+                    "{}{} — {}",
+                    tr(
+                        self.lang(),
+                        "Capture de ",
+                        "Capturing ",
+                        "Capturando ",
+                        "Aufnahme von ",
+                    ),
                     target.exe,
-                    self.profile.mode.label()
+                    self.profile.mode.label_in(self.lang())
                 );
             }
             Err(err) => {
-                self.message = format!("Demarrage impossible : {err}");
+                self.message = format!(
+                    "{}{err}",
+                    tr(
+                        self.lang(),
+                        "Demarrage impossible : ",
+                        "Start not possible: ",
+                        "Inicio imposible: ",
+                        "Start nicht moeglich: ",
+                    )
+                );
                 if let Some((handle, saved)) = self.saved_window.take() {
                     let _ = win::restore_window(handle, saved, self.profile.topmost);
                 }
@@ -131,7 +187,14 @@ impl Engine {
     pub fn toggle_scaling(&mut self) {
         if self.overlay.is_some() {
             self.stop();
-            self.message = "Mise a l'echelle arretee.".to_string();
+            self.message = tr(
+                self.lang(),
+                "Mise a l'echelle arretee.",
+                "Scaling stopped.",
+                "Escalado detenido.",
+                "Skalierung gestoppt.",
+            )
+            .to_string();
         } else {
             self.start();
         }
@@ -141,8 +204,28 @@ impl Engine {
         if let Some((handle, saved)) = self.saved_window.take() {
             if handle.is_valid() {
                 match win::restore_window(handle, saved, self.profile.topmost) {
-                    Ok(()) => self.message = "Fenetre du jeu remise en mode fenetre.".to_string(),
-                    Err(err) => self.message = format!("Retour en mode fenetre impossible : {err}"),
+                    Ok(()) => {
+                        self.message = tr(
+                            self.lang(),
+                            "Fenetre du jeu remise en mode fenetre.",
+                            "Game window back to windowed mode.",
+                            "Ventana del juego de vuelta en modo ventana.",
+                            "Spielfenster wieder im Fenstermodus.",
+                        )
+                        .to_string()
+                    }
+                    Err(err) => {
+                        self.message = format!(
+                            "{}{err}",
+                            tr(
+                                self.lang(),
+                                "Retour en mode fenetre impossible : ",
+                                "Back to windowed mode not possible: ",
+                                "Vuelta al modo ventana imposible: ",
+                                "Zurueck in den Fenstermodus nicht moeglich: ",
+                            )
+                        )
+                    }
                 }
             }
             self.profile.borderless = false;
@@ -151,7 +234,14 @@ impl Engine {
         let target = match &self.target {
             Some(target) => target.clone(),
             None => {
-                self.message = "Aucune fenetre choisie.".to_string();
+                self.message = tr(
+                    self.lang(),
+                    "Aucune fenetre choisie.",
+                    "No window chosen.",
+                    "Ninguna ventana elegida.",
+                    "Kein Fenster gewaehlt.",
+                )
+                .to_string();
                 return;
             }
         };
@@ -159,9 +249,27 @@ impl Engine {
             Ok(saved) => {
                 self.saved_window = Some((target.handle, saved));
                 self.profile.borderless = true;
-                self.message = "Fenetre du jeu en plein ecran sans bordure.".to_string();
+                self.message = tr(
+                    self.lang(),
+                    "Fenetre du jeu en plein ecran sans bordure.",
+                    "Game window in borderless fullscreen.",
+                    "Ventana del juego en pantalla completa sin bordes.",
+                    "Spielfenster im randlosen Vollbild.",
+                )
+                .to_string();
             }
-            Err(err) => self.message = format!("Plein ecran sans bordure impossible : {err}"),
+            Err(err) => {
+                self.message = format!(
+                    "{}{err}",
+                    tr(
+                        self.lang(),
+                        "Plein ecran sans bordure impossible : ",
+                        "Borderless fullscreen not possible: ",
+                        "Pantalla completa sin bordes imposible: ",
+                        "Randloser Vollbild nicht moeglich: ",
+                    )
+                )
+            }
         }
     }
 
@@ -172,16 +280,28 @@ impl Engine {
             exe,
             ..Profile::default()
         };
-        self.message =
-            "Reglages remis par defaut. Clique sur Enregistrer le profil pour les garder."
-                .to_string();
+        self.message = tr(
+            self.lang(),
+            "Reglages remis par defaut. Clique sur Enregistrer le profil pour les garder.",
+            "Settings back to default. Click Save profile to keep them.",
+            "Ajustes restablecidos. Pulsa Guardar perfil para conservarlos.",
+            "Einstellungen zurueckgesetzt. Klicke auf Profil speichern, um sie zu behalten.",
+        )
+        .to_string();
     }
 
     pub fn save_profile(&mut self) {
         let exe = match &self.target {
             Some(target) => target.exe.clone(),
             None => {
-                self.message = "Aucune fenetre choisie : pas de profil a enregistrer.".to_string();
+                self.message = tr(
+                    self.lang(),
+                    "Aucune fenetre choisie : pas de profil a enregistrer.",
+                    "No window chosen: no profile to save.",
+                    "Ninguna ventana elegida: no hay perfil que guardar.",
+                    "Kein Fenster gewaehlt: kein Profil zu speichern.",
+                )
+                .to_string();
                 return;
             }
         };
@@ -190,8 +310,30 @@ impl Engine {
         self.settings.upsert(profile.clone());
         self.profile = profile;
         match settings::save(&self.settings) {
-            Ok(()) => self.message = format!("Profil enregistre pour {exe}."),
-            Err(err) => self.message = format!("Enregistrement impossible : {err:#}"),
+            Ok(()) => {
+                self.message = format!(
+                    "{}{exe}.",
+                    tr(
+                        self.lang(),
+                        "Profil enregistre pour ",
+                        "Profile saved for ",
+                        "Perfil guardado para ",
+                        "Profil gespeichert fuer ",
+                    )
+                )
+            }
+            Err(err) => {
+                self.message = format!(
+                    "{}{err:#}",
+                    tr(
+                        self.lang(),
+                        "Enregistrement impossible : ",
+                        "Save not possible: ",
+                        "Guardado imposible: ",
+                        "Speichern nicht moeglich: ",
+                    )
+                )
+            }
         }
     }
 
@@ -199,18 +341,56 @@ impl Engine {
         let exe = match &self.target {
             Some(target) => target.exe.clone(),
             None => {
-                self.message = "Aucune fenetre choisie.".to_string();
+                self.message = tr(
+                    self.lang(),
+                    "Aucune fenetre choisie.",
+                    "No window chosen.",
+                    "Ninguna ventana elegida.",
+                    "Kein Fenster gewaehlt.",
+                )
+                .to_string();
                 return;
             }
         };
         if self.settings.find(&exe).is_none() {
-            self.message = format!("Aucun profil enregistre pour {exe}.");
+            self.message = format!(
+                "{}{exe}.",
+                tr(
+                    self.lang(),
+                    "Aucun profil enregistre pour ",
+                    "No saved profile for ",
+                    "Ningun perfil guardado para ",
+                    "Kein gespeichertes Profil fuer ",
+                )
+            );
             return;
         }
         self.settings.remove(&exe);
         match settings::save(&self.settings) {
-            Ok(()) => self.message = format!("Profil {exe} supprime."),
-            Err(err) => self.message = format!("Suppression impossible : {err:#}"),
+            Ok(()) => {
+                self.message = format!(
+                    "{}{exe}.",
+                    tr(
+                        self.lang(),
+                        "Profil supprime : ",
+                        "Profile deleted: ",
+                        "Perfil eliminado: ",
+                        "Profil geloescht: ",
+                    )
+                )
+            }
+            Err(err) => {
+                self.message = format!(
+                    "{}{err:#}",
+                    tr(
+                        self.lang(),
+                        "Suppression impossible : ",
+                        "Delete not possible: ",
+                        "Supresion imposible: ",
+                        "Loeschen nicht moeglich: ",
+                    )
+                )
+            }
         }
     }
 
@@ -232,8 +412,24 @@ impl Engine {
             let error = self.status().and_then(|status| status.error);
             self.stop();
             self.message = match error {
-                Some(err) => format!("Mise a l'echelle arretee : {err}"),
-                None => "Mise a l'echelle arretee.".to_string(),
+                Some(err) => format!(
+                    "{}{err}",
+                    tr(
+                        self.lang(),
+                        "Mise a l'echelle arretee : ",
+                        "Scaling stopped: ",
+                        "Escalado detenido: ",
+                        "Skalierung gestoppt: ",
+                    )
+                ),
+                None => tr(
+                    self.lang(),
+                    "Mise a l'echelle arretee.",
+                    "Scaling stopped.",
+                    "Escalado detenido.",
+                    "Skalierung gestoppt.",
+                )
+                .to_string(),
             };
         }
 
@@ -257,13 +453,32 @@ impl Engine {
     /// Apply one preset of the list on the current profile.
     pub fn apply_preset(&mut self, name: &str) {
         let Some(choice) = self.settings.find_preset(name) else {
-            self.message = format!("Preset {name} introuvable.");
+            self.message = format!(
+                "{}{name}.",
+                tr(
+                    self.lang(),
+                    "Preset introuvable : ",
+                    "Preset not found: ",
+                    "Ajuste no encontrado: ",
+                    "Voreinstellung nicht gefunden: ",
+                )
+            );
             return;
         };
         self.settings.apply_preset(&choice, &mut self.profile);
         self.settings.last_preset = Some(name.to_string());
         self.remember_preset();
-        self.message = format!("Preset applique : {name}.");
+        self.message = format!(
+            "{}{}.",
+            tr(
+                self.lang(),
+                "Preset applique : ",
+                "Preset applied: ",
+                "Ajuste aplicado: ",
+                "Voreinstellung angewendet: ",
+            ),
+            preset_display(name, self.lang())
+        );
         self.sync();
     }
 
@@ -294,7 +509,15 @@ impl Engine {
         self.settings.apply_preset(&choices[next], &mut self.profile);
         self.settings.last_preset = Some(name.clone());
         self.remember_preset();
-        self.message = format!("Preset : {name}");
+        let lang = self.lang();
+        let shown = match &choices[next] {
+            PresetChoice::Builtin(preset) => preset.label_in(lang).to_string(),
+            PresetChoice::Saved(_) => name.clone(),
+        };
+        self.message = format!(
+            "{}{shown}",
+            tr(self.lang(), "Preset : ", "Preset: ", "Ajuste: ", "Voreinstellung: ")
+        );
         self.sync();
     }
 
@@ -302,7 +525,14 @@ impl Engine {
     pub fn save_preset(&mut self, name: &str) {
         let name = name.trim();
         if name.is_empty() {
-            self.message = "Donne un nom au preset avant de l'enregistrer.".to_string();
+            self.message = tr(
+                self.lang(),
+                "Donne un nom au preset avant de l'enregistrer.",
+                "Give the preset a name before saving it.",
+                "Da un nombre al ajuste antes de guardarlo.",
+                "Gib der Voreinstellung einen Namen, bevor du sie speicherst.",
+            )
+            .to_string();
             return;
         }
         let mut saved = self.profile.clone();
@@ -312,8 +542,30 @@ impl Engine {
         self.profile.preset = Some(name.to_string());
         self.settings.last_preset = Some(name.to_string());
         match settings::save(&self.settings) {
-            Ok(()) => self.message = format!("Preset {name} enregistre."),
-            Err(err) => self.message = format!("Enregistrement du preset impossible : {err:#}"),
+            Ok(()) => {
+                self.message = format!(
+                    "{}{name}.",
+                    tr(
+                        self.lang(),
+                        "Preset enregistre : ",
+                        "Preset saved: ",
+                        "Ajuste guardado: ",
+                        "Voreinstellung gespeichert: ",
+                    )
+                )
+            }
+            Err(err) => {
+                self.message = format!(
+                    "{}{err:#}",
+                    tr(
+                        self.lang(),
+                        "Enregistrement du preset impossible : ",
+                        "Preset save not possible: ",
+                        "Guardado del ajuste imposible: ",
+                        "Speichern der Voreinstellung nicht moeglich: ",
+                    )
+                )
+            }
         }
     }
 
@@ -324,7 +576,16 @@ impl Engine {
             .iter()
             .all(|p| !p.name.eq_ignore_ascii_case(name))
         {
-            self.message = format!("Aucun preset {name} enregistre.");
+            self.message = format!(
+                "{}{name}.",
+                tr(
+                    self.lang(),
+                    "Aucun preset enregistre : ",
+                    "No saved preset: ",
+                    "Ningun ajuste guardado: ",
+                    "Keine gespeicherte Voreinstellung: ",
+                )
+            );
             return;
         }
         self.settings.remove_preset(name);
@@ -337,8 +598,30 @@ impl Engine {
             self.profile.preset = None;
         }
         match settings::save(&self.settings) {
-            Ok(()) => self.message = format!("Preset {name} supprime."),
-            Err(err) => self.message = format!("Suppression impossible : {err:#}"),
+            Ok(()) => {
+                self.message = format!(
+                    "{}{name}.",
+                    tr(
+                        self.lang(),
+                        "Preset supprime : ",
+                        "Preset deleted: ",
+                        "Ajuste eliminado: ",
+                        "Voreinstellung geloescht: ",
+                    )
+                )
+            }
+            Err(err) => {
+                self.message = format!(
+                    "{}{err:#}",
+                    tr(
+                        self.lang(),
+                        "Suppression impossible : ",
+                        "Delete not possible: ",
+                        "Supresion imposible: ",
+                        "Loeschen nicht moeglich: ",
+                    )
+                )
+            }
         }
     }
 
@@ -347,20 +630,46 @@ impl Engine {
         let all = crate::settings::ScaleMode::ALL;
         let index = all.iter().position(|m| *m == self.profile.mode).unwrap_or(0);
         self.profile.mode = all[(index + 1) % all.len()];
-        self.message = format!("Filtre : {}", self.profile.mode.label());
+        let lang = self.lang();
+        self.message = format!(
+            "{}{}",
+            tr(lang, "Filtre : ", "Filter: ", "Filtro: ", "Filter: "),
+            self.profile.mode.label_in(lang)
+        );
     }
 
     /// Show or hide the counter window over the game.
     pub fn toggle_stats(&mut self) {
         self.profile.show_stats = !self.profile.show_stats;
+        let lang = self.lang();
         self.message = if !self.profile.show_stats {
-            "Compteurs caches.".to_string()
+            tr(
+                lang,
+                "Compteurs caches.",
+                "Counters hidden.",
+                "Contadores ocultos.",
+                "Zaehler ausgeblendet.",
+            )
+            .to_string()
         } else if self.overlay.is_some() {
-            "Compteurs affiches.".to_string()
+            tr(
+                lang,
+                "Compteurs affiches.",
+                "Counters shown.",
+                "Contadores mostrados.",
+                "Zaehler angezeigt.",
+            )
+            .to_string()
         } else {
             // The panel belongs to the overlay window: it needs the processing.
-            "Compteurs allumes. Ils apparaitront au demarrage de la mise a l'echelle."
-                .to_string()
+            tr(
+                lang,
+                "Compteurs allumes. Ils apparaitront au demarrage de la mise a l'echelle.",
+                "Counters on. They will show when scaling starts.",
+                "Contadores encendidos. Apareceran al iniciar el escalado.",
+                "Zaehler an. Sie erscheinen, wenn die Skalierung startet.",
+            )
+            .to_string()
         };
     }
 
@@ -408,5 +717,4 @@ impl Engine {
             listener.stop();
         }
     }
-
 }

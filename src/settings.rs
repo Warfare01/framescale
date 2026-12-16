@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{tr, Lang};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScaleMode {
     Integer,
@@ -35,6 +37,13 @@ impl AspectMode {
         match self {
             AspectMode::Stretch => "Remplir l'ecran",
             AspectMode::Aspect => "Conserver le ratio",
+        }
+    }
+
+    pub fn label_in(self, lang: Lang) -> &'static str {
+        match self {
+            AspectMode::Stretch => tr(lang, "Remplir l'ecran", "Fill the screen", "Llenar la pantalla", "Bildschirm fuellen"),
+            AspectMode::Aspect => tr(lang, "Conserver le ratio", "Keep the ratio", "Mantener la proporcion", "Seitenverhaeltnis halten"),
         }
     }
 }
@@ -96,6 +105,57 @@ impl ScaleMode {
 
     pub fn needs_sharpness(self) -> bool {
         !matches!(self, ScaleMode::Integer | ScaleMode::Xbr)
+    }
+
+    /// Filter name in the chosen language.
+    pub fn label_in(self, lang: Lang) -> &'static str {
+        match self {
+            ScaleMode::Integer => tr(lang, "Integer (nearest)", "Integer (nearest)", "Integer (nearest)", "Integer (nearest)"),
+            ScaleMode::Lanczos => "Lanczos2",
+            ScaleMode::Fsr1 => "FSR 1 (EASU + RCAS)",
+            ScaleMode::Nis => "NIS (Lanczos + NVSharpen)",
+            ScaleMode::SharpBilinear => tr(lang, "Sharp bilinear", "Sharp bilinear", "Bilinear nitido", "Scharfes bilinear"),
+            ScaleMode::BicubicCas => tr(lang, "Bicubic + CAS (approx.)", "Bicubic + CAS (approx.)", "Bicubico + CAS (aprox.)", "Bikubisch + CAS (ca.)"),
+            ScaleMode::Cas => tr(lang, "CAS (AMD)", "CAS (AMD)", "CAS (AMD)", "CAS (AMD)"),
+            ScaleMode::Xbr => tr(lang, "xBR (2D, pixel art)", "xBR (2D, pixel art)", "xBR (2D, pixel art)", "xBR (2D, Pixel-Art)"),
+        }
+    }
+
+    /// One short sentence that says what the filter does, in the chosen language.
+    pub fn help_in(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::Fr => self.help(),
+            Lang::En => match self {
+                ScaleMode::Integer => "Enlarges by whole blocks, with no blend. Sharp, hard pixels. Black bars if the ratio is not whole.",
+                ScaleMode::Lanczos => "Blends 16 neighbour pixels with a smooth curve. A good balance between sharp and soft.",
+                ScaleMode::Fsr1 => "Spatial filter from AMD, unchanged MIT code, in two passes (EASU then RCAS). Sharp, fast, runs on any card.",
+                ScaleMode::Nis => "NVIDIA Image Scaling: Lanczos2 upscale, then edge-adaptive sharpening (NVSharpen, NVIDIA MIT code).",
+                ScaleMode::SharpBilinear => "Bilinear whose sharpness comes from pixel weights. Sharp without blur, good for 2D and pixel art.",
+                ScaleMode::BicubicCas => "Bicubic interpolation (Catmull-Rom), then contrast-adaptive sharpening, written here. The sharpest, with a light halo.",
+                ScaleMode::Cas => "Lanczos2 upscale, then AMD adaptive sharpening (FidelityFX CAS, unchanged MIT code). Sharp, very fast, almost no halo.",
+                ScaleMode::Xbr => "For 2D and pixel art: detects edges and rounds the corners of pixels. Flat areas stay sharp, diagonals become smooth.",
+            },
+            Lang::Es => match self {
+                ScaleMode::Integer => "Amplia por bloques enteros, sin mezcla. Pixeles nitidos y duros. Barras negras si la proporcion no es entera.",
+                ScaleMode::Lanczos => "Mezcla 16 pixeles vecinos con una curva suave. Buen equilibrio entre nitidez y suavidad.",
+                ScaleMode::Fsr1 => "Filtro espacial de AMD, codigo MIT sin cambios, en dos pasos (EASU y RCAS). Nitido, rapido, funciona en cualquier tarjeta.",
+                ScaleMode::Nis => "NVIDIA Image Scaling: ampliacion Lanczos2 y luego nitidez adaptativa a los bordes (NVSharpen, codigo MIT de NVIDIA).",
+                ScaleMode::SharpBilinear => "Bilinear cuya nitidez viene del peso de los pixeles. Nitido sin desenfoque, bueno para 2D y pixel art.",
+                ScaleMode::BicubicCas => "Interpolacion bicubica (Catmull-Rom) y luego nitidez adaptativa al contraste, escrita aqui. El mas nitido, con un ligero halo.",
+                ScaleMode::Cas => "Ampliacion Lanczos2 y luego nitidez adaptativa de AMD (FidelityFX CAS, codigo MIT sin cambios). Nitido, muy rapido, casi sin halo.",
+                ScaleMode::Xbr => "Para 2D y pixel art: detecta bordes y redondea las esquinas de los pixeles. Las zonas lisas siguen nitidas, las diagonales se suavizan.",
+            },
+            Lang::De => match self {
+                ScaleMode::Integer => "Vergroessert in ganzen Bloecken, ohne Mischung. Scharfe, harte Pixel. Schwarze Balken, wenn das Verhaeltnis nicht ganzzahlig ist.",
+                ScaleMode::Lanczos => "Mischt 16 Nachbarpixel mit einer weichen Kurve. Guter Ausgleich zwischen Schaerfe und Weichheit.",
+                ScaleMode::Fsr1 => "Spatialer Filter von AMD, unveraenderter MIT-Code, in zwei Durchgaengen (EASU, dann RCAS). Scharf, schnell, laeuft auf jeder Karte.",
+                ScaleMode::Nis => "NVIDIA Image Scaling: Lanczos2-Vergroesserung, dann kantenadaptive Schaerfung (NVSharpen, MIT-Code von NVIDIA).",
+                ScaleMode::SharpBilinear => "Bilinear, dessen Schaerfe aus den Pixelgewichten kommt. Scharf ohne Unschaerfe, gut fuer 2D und Pixel-Art.",
+                ScaleMode::BicubicCas => "Bikubische Interpolation (Catmull-Rom), dann kontrastadaptive Schaerfung, hier geschrieben. Am schaerfsten, mit leichtem Halo.",
+                ScaleMode::Cas => "Lanczos2-Vergroesserung, dann adaptive Schaerfung von AMD (FidelityFX CAS, unveraenderter MIT-Code). Scharf, sehr schnell, fast kein Halo.",
+                ScaleMode::Xbr => "Fuer 2D und Pixel-Art: erkennt Kanten und rundet die Ecken der Pixel ab. Flaechen bleiben scharf, Diagonalen werden weich.",
+            },
+        }
     }
 
     /// The integer filter keeps its own integer ratio and ignores the aspect mode.
@@ -225,6 +285,64 @@ impl Preset {
             Preset::NvidiaFrameGen => {
                 "NVSharpen de NVIDIA plus generation d'images, avec synchronisation verticale. Pour une carte NVIDIA avec G-Sync."
             }
+        }
+    }
+
+    pub fn help_in(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::Fr => self.help(),
+            Lang::En => match self {
+                Preset::Performance => "The lightest filter, with no vertical sync. For a weak card or a high refresh rate.",
+                Preset::Amd => "AMD CAS sharpening, matched with FreeSync: no waiting for the screen, counter panel on.",
+                Preset::Nvidia => "NVIDIA NVSharpen sharpening, with vertical sync. A good choice with G-Sync.",
+                Preset::Quality => "AMD FSR 1: the best picture on a still image. Needs a bit more compute.",
+                Preset::Competitive => "Priority to response time: no sync, no added frame, counters on.",
+                Preset::Small => "For an integrated graphics chip: one pass, soft setting, no counters.",
+                Preset::PixelArt => "For 2D and pixel art: whole blocks, no blend, no sharpening.",
+                Preset::Smooth => "For a game locked at 30 frames/s: adds a frame between two frames and shows the counters.",
+                Preset::AmdFrameGen => "AMD CAS plus frame generation. No vertical sync, so no waiting for the screen: FreeSync follows by itself.",
+                Preset::NvidiaFrameGen => "NVIDIA NVSharpen plus frame generation, with vertical sync. For an NVIDIA card with G-Sync.",
+            },
+            Lang::Es => match self {
+                Preset::Performance => "El filtro mas ligero, sin sincronizacion vertical. Para una tarjeta debil o una frecuencia alta.",
+                Preset::Amd => "Nitidez CAS de AMD, acorde con FreeSync: sin espera de la pantalla, panel de contadores encendido.",
+                Preset::Nvidia => "Nitidez NVSharpen de NVIDIA, con sincronizacion vertical. Buena opcion con G-Sync.",
+                Preset::Quality => "FSR 1 de AMD: la mejor imagen en una imagen fija. Pide un poco mas de calculo.",
+                Preset::Competitive => "Prioridad al tiempo de respuesta: sin sincronizacion, sin imagen anadida, contadores encendidos.",
+                Preset::Small => "Para un chip grafico integrado: un solo paso, ajuste suave, sin contadores.",
+                Preset::PixelArt => "Para 2D y pixel art: bloques enteros, sin mezcla, sin nitidez.",
+                Preset::Smooth => "Para un juego bloqueado a 30 imagenes/s: anade una imagen entre dos imagenes y muestra los contadores.",
+                Preset::AmdFrameGen => "CAS de AMD mas generacion de imagenes. Sin sincronizacion vertical, asi que sin espera de la pantalla: FreeSync sigue solo.",
+                Preset::NvidiaFrameGen => "NVSharpen de NVIDIA mas generacion de imagenes, con sincronizacion vertical. Para una tarjeta NVIDIA con G-Sync.",
+            },
+            Lang::De => match self {
+                Preset::Performance => "Der leichteste Filter, ohne vertikale Synchronisation. Fuer eine schwache Karte oder eine hohe Bildrate.",
+                Preset::Amd => "AMD-CAS-Schaerfung, passend zu FreeSync: kein Warten auf den Bildschirm, Zaehlerleiste an.",
+                Preset::Nvidia => "NVSharpen-Schaerfung von NVIDIA, mit vertikaler Synchronisation. Gute Wahl mit G-Sync.",
+                Preset::Quality => "AMD FSR 1: das beste Bild bei einem Standbild. Braucht etwas mehr Rechenleistung.",
+                Preset::Competitive => "Vorrang fuer die Reaktionszeit: keine Synchronisation, kein zusaetzliches Bild, Zaehler an.",
+                Preset::Small => "Fuer einen integrierten Grafikchip: ein Durchgang, weiche Einstellung, keine Zaehler.",
+                Preset::PixelArt => "Fuer 2D und Pixel-Art: ganze Bloecke, keine Mischung, keine Schaerfung.",
+                Preset::Smooth => "Fuer ein Spiel mit 30 Bildern/s: fuegt ein Bild zwischen zwei Bildern ein und zeigt die Zaehler.",
+                Preset::AmdFrameGen => "AMD CAS plus Bilderzeugung. Keine vertikale Synchronisation, also kein Warten auf den Bildschirm: FreeSync folgt von selbst.",
+                Preset::NvidiaFrameGen => "NVSharpen von NVIDIA plus Bilderzeugung, mit vertikaler Synchronisation. Fuer eine NVIDIA-Karte mit G-Sync.",
+            },
+        }
+    }
+
+    /// Preset name in the chosen language. The stored name stays in French.
+    pub fn label_in(self, lang: Lang) -> &'static str {
+        match self {
+            Preset::Performance => tr(lang, "Performance", "Performance", "Rendimiento", "Leistung"),
+            Preset::Amd => "AMD",
+            Preset::Nvidia => "NVIDIA",
+            Preset::Quality => tr(lang, "Qualite", "Quality", "Calidad", "Qualitaet"),
+            Preset::Competitive => tr(lang, "Competitif", "Competitive", "Competitivo", "Wettkampf"),
+            Preset::Small => tr(lang, "Petite carte", "Small card", "Tarjeta pequena", "Kleine Karte"),
+            Preset::PixelArt => "Pixel art",
+            Preset::Smooth => tr(lang, "Fluidite", "Smoothness", "Fluidez", "Fluessig"),
+            Preset::AmdFrameGen => tr(lang, "AMD + images", "AMD + frames", "AMD + imagenes", "AMD + Bilder"),
+            Preset::NvidiaFrameGen => tr(lang, "NVIDIA + images", "NVIDIA + frames", "NVIDIA + imagenes", "NVIDIA + Bilder"),
         }
     }
 
@@ -478,6 +596,17 @@ pub struct Settings {
     pub last_preset: Option<String>,
     /// Start the processing by itself when the game window is in front.
     pub auto_start: bool,
+    /// Language of the interface.
+    pub language: Lang,
+}
+
+/// Name of a preset to show: built-in names follow the language, saved names stay as typed.
+pub fn preset_display(name: &str, lang: Lang) -> String {
+    Preset::ALL
+        .iter()
+        .find(|p| p.label().eq_ignore_ascii_case(name))
+        .map(|p| p.label_in(lang).to_string())
+        .unwrap_or_else(|| name.to_string())
 }
 
 impl Settings {
@@ -540,14 +669,6 @@ impl Settings {
                     saved.apply(profile);
                 }
             }
-        }
-    }
-
-    /// The one-line help of a ready-made preset, when the choice has one.
-    pub fn preset_help(&self, choice: &PresetChoice) -> Option<&'static str> {
-        match choice {
-            PresetChoice::Builtin(preset) => Some(preset.help()),
-            PresetChoice::Saved(_) => None,
         }
     }
 

@@ -6,7 +6,8 @@ use eframe::egui;
 
 use crate::d3d;
 use crate::engine::Engine;
-use crate::settings::{self, Hotkey, ScaleMode};
+use crate::lang::{self, tr, Lang};
+use crate::settings::{self, preset_display, Hotkey, PresetChoice, ScaleMode};
 use crate::win::{self, WindowRef};
 
 // Colours of the program, taken from the logo: night blue, cyan, mint green.
@@ -116,6 +117,7 @@ impl FrameScaleApp {
             preset_name: String::new(),
             tray,
         };
+        lang::set_current(app.engine.settings.language);
         app.refresh_windows();
         app.restore_last_target();
         app.engine.rebind_hotkeys();
@@ -148,15 +150,31 @@ impl FrameScaleApp {
     }
 
     fn window_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Fenetre cible");
-        ui.label("Mets le jeu en mode fenetre, puis choisis sa fenetre ici.");
+        let l = self.engine.settings.language;
+        section(ui, tr(l, "Fenetre cible", "Target window", "Ventana objetivo", "Zielfenster"));
+        ui.label(tr(
+            l,
+            "Mets le jeu en mode fenetre, puis choisis sa fenetre ici.",
+            "Put the game in windowed mode, then choose its window here.",
+            "Pon el juego en modo ventana y elige su ventana aquí.",
+            "Stelle das Spiel auf Fenstermodus und wähle hier sein Fenster.",
+        ));
         ui.add_space(4.0);
 
         let current = self
             .selected
             .and_then(|i| self.windows.get(i))
             .map(|w| w.label())
-            .unwrap_or_else(|| "(aucune fenetre choisie)".to_string());
+            .unwrap_or_else(|| {
+                tr(
+                    l,
+                    "(aucune fenetre choisie)",
+                    "(no window chosen)",
+                    "(ninguna ventana elegida)",
+                    "(kein Fenster gewählt)",
+                )
+                .to_string()
+            });
 
         let mut chosen: Option<usize> = None;
         let mut refresh = false;
@@ -174,10 +192,19 @@ impl FrameScaleApp {
                         }
                     }
                 });
-            if ui.button("Rafraichir").clicked() {
+            if ui.button(tr(l, "Rafraichir", "Refresh", "Actualizar", "Aktualisieren")).clicked() {
                 refresh = true;
             }
-            if ui.button("Fenetre au premier plan").clicked() {
+            if ui
+                .button(tr(
+                    l,
+                    "Fenetre au premier plan",
+                    "Foreground window",
+                    "Ventana en primer plano",
+                    "Fenster im Vordergrund",
+                ))
+                .clicked()
+            {
                 if let Some(handle) = win::foreground_window() {
                     if let Some(index) = self
                         .windows
@@ -209,56 +236,92 @@ impl FrameScaleApp {
 
     /// Choose a preset, or keep the current settings as a new one.
     fn preset_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Prereglage").on_hover_text(
+        let l = self.engine.settings.language;
+        ui.label(tr(
+            l,
+            "Prereglage",
+            "Preset",
+            "Ajuste",
+            "Voreinstellung",
+        ))
+        .on_hover_text(tr(
+            l,
             "Un reglage pret a l'emploi. Le jeu, les raccourcis, l'ecran et la carte ne changent pas.",
-        );
+            "A ready-made setting. The game, the hotkeys, the screen and the card do not change.",
+            "Un ajuste listo para usar. El juego, los atajos, la pantalla y la tarjeta no cambian.",
+            "Eine fertige Einstellung. Spiel, Tastenkürzel, Bildschirm und Karte bleiben gleich.",
+        ));
 
         let choices = self.engine.settings.preset_choices();
-        let labels: Vec<String> = choices
+        let labels: Vec<(String, String)> = choices
             .iter()
-            .map(|choice| self.engine.settings.preset_name(choice))
+            .map(|choice| {
+                let internal = self.engine.settings.preset_name(choice);
+                let shown = match choice {
+                    PresetChoice::Builtin(preset) => preset.label_in(l).to_string(),
+                    PresetChoice::Saved(_) => internal.clone(),
+                };
+                (internal, shown)
+            })
             .collect();
-        let current = self
-            .engine
-            .profile
-            .preset
-            .clone()
-            .unwrap_or_else(|| "Personnalise".to_string());
+        let key = self.engine.profile.preset.clone();
+        let current = key
+            .as_deref()
+            .map(|name| preset_display(name, l))
+            .unwrap_or_else(|| {
+                tr(l, "Personnalise", "Custom", "Personalizado", "Benutzerdefiniert").to_string()
+            });
 
         let mut chosen: Option<String> = None;
         egui::ComboBox::from_id_salt("preset")
             .selected_text(current.clone())
             .width(240.0)
             .show_ui(ui, |ui| {
-                for label in &labels {
-                    if ui
-                        .selectable_label(current.as_str() == label.as_str(), label)
-                        .clicked()
-                    {
-                        chosen = Some(label.clone());
+                for (internal, shown) in &labels {
+                    let selected = key
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(internal));
+                    if ui.selectable_label(selected, shown).clicked() {
+                        chosen = Some(internal.clone());
                     }
                 }
             });
         if let Some(name) = chosen {
             self.engine.apply_preset(&name);
         }
-        if let Some(choice) = self.engine.settings.find_preset(&current) {
-            if let Some(help) = self.engine.settings.preset_help(&choice) {
-                ui.small(help);
+        if let Some(name) = &key {
+            if let Some(PresetChoice::Builtin(preset)) = self.engine.settings.find_preset(name) {
+                ui.small(preset.help_in(l));
             }
         }
 
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.preset_name)
-                    .hint_text("Nom du preset")
+                    .hint_text(tr(
+                        l,
+                        "Nom du preset",
+                        "Preset name",
+                        "Nombre del ajuste",
+                        "Name der Voreinstellung",
+                    ))
                     .desired_width(170.0),
             );
             if ui
-                .button("Enregistrer ce preset")
-                .on_hover_text(
+                .button(tr(
+                    l,
+                    "Enregistrer ce preset",
+                    "Save this preset",
+                    "Guardar este ajuste",
+                    "Voreinstellung speichern",
+                ))
+                .on_hover_text(tr(
+                    l,
                     "Garde les reglages de l'image sous ce nom. Tu le retrouves dans la liste.",
-                )
+                    "Keeps the picture settings under this name. You find it in the list.",
+                    "Guarda los ajustes de imagen con este nombre. Lo encuentras en la lista.",
+                    "Speichert die Bildeinstellungen unter diesem Namen. Du findest sie in der Liste.",
+                ))
                 .clicked()
             {
                 let name = self.preset_name.clone();
@@ -274,7 +337,16 @@ impl FrameScaleApp {
                 .iter()
                 .any(|p| Some(&p.name) == self.engine.profile.preset.as_ref());
             if ui
-                .add_enabled(saved, egui::Button::new("Supprimer ce preset"))
+                .add_enabled(
+                    saved,
+                    egui::Button::new(tr(
+                        l,
+                        "Supprimer ce preset",
+                        "Delete this preset",
+                        "Eliminar este ajuste",
+                        "Voreinstellung löschen",
+                    )),
+                )
                 .clicked()
             {
                 if let Some(name) = self.engine.profile.preset.clone() {
@@ -282,154 +354,282 @@ impl FrameScaleApp {
                 }
             }
         });
-        ui.small("Le raccourci Preset suivant passe d'un reglage a l'autre.");
+        ui.small(tr(
+            l,
+            "Le raccourci Preset suivant passe d'un reglage a l'autre.",
+            "The Next preset hotkey passes from one setting to the next.",
+            "El atajo Siguiente ajuste pasa de un ajuste a otro.",
+            "Das Tastenkürzel Nächste Voreinstellung wechselt von einer Einstellung zur nächsten.",
+        ));
         ui.add_space(4.0);
     }
 
     fn scaling_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Mise a l'echelle");
+        let l = self.engine.settings.language;
+        section(ui, tr(l, "Mise a l'echelle", "Scaling", "Escalado", "Skalierung"));
         self.preset_ui(ui);
         let monitors = self.monitors.clone();
         let adapters = self.adapters.clone();
         let profile = &mut self.engine.profile;
 
         ui.horizontal(|ui| {
-            ui.label("Methode")
-                .on_hover_text("Facon d'agrandir l'image du jeu.");
+            ui.label(tr(l, "Methode", "Method", "Método", "Methode"))
+                .on_hover_text(tr(
+                    l,
+                    "Facon d'agrandir l'image du jeu.",
+                    "How to enlarge the game picture.",
+                    "Forma de ampliar la imagen del juego.",
+                    "Art, das Spielbild zu vergrößern.",
+                ));
             egui::ComboBox::from_id_salt("scale-mode")
-                .selected_text(profile.mode.label())
+                .selected_text(profile.mode.label_in(l))
                 .width(220.0)
                 .show_ui(ui, |ui| {
                     for mode in ScaleMode::ALL {
-                        ui.selectable_value(&mut profile.mode, mode, mode.label())
-                            .on_hover_text(mode.help());
+                        ui.selectable_value(&mut profile.mode, mode, mode.label_in(l))
+                            .on_hover_text(mode.help_in(l));
                     }
                 });
         });
-        ui.small(profile.mode.help());
+        ui.small(profile.mode.help_in(l));
 
         if profile.mode.needs_sharpness() {
             ui.add(
                 egui::Slider::new(&mut profile.sharpness, 0.0..=1.0)
-                    .text("Nettete")
+                    .text(tr(l, "Nettete", "Sharpness", "Nitidez", "Schärfe"))
                     .fixed_decimals(2),
             )
-            .on_hover_text("Affutage du filtre. 0 = doux, 1 = tres net.");
+            .on_hover_text(tr(
+                l,
+                "Affutage du filtre. 0 = doux, 1 = tres net.",
+                "Filter sharpening. 0 = soft, 1 = very sharp.",
+                "Nitidez del filtro. 0 = suave, 1 = muy nítido.",
+                "Schärfung des Filters. 0 = weich, 1 = sehr scharf.",
+            ));
         } else {
-            ui.label("Ce mode n'utilise pas de nettete.");
+            ui.label(tr(
+                l,
+                "Ce mode n'utilise pas de nettete.",
+                "This mode does not use sharpness.",
+                "Este modo no usa nitidez.",
+                "Dieser Modus nutzt keine Schärfe.",
+            ));
         }
 
         ui.add_space(6.0);
         ui.checkbox(
             &mut profile.frame_gen,
-            "Generer une image entre deux images (experimental)",
+            tr(
+                l,
+                "Generer une image entre deux images (experimental)",
+                "Generate a frame between two frames (experimental)",
+                "Generar una imagen entre dos imágenes (experimental)",
+                "Ein Bild zwischen zwei Bildern erzeugen (experimentell)",
+            ),
         )
-        .on_hover_text(
+        .on_hover_text(tr(
+            l,
             "Ajoute une image entre deux images capturees, quand le jeu est plus lent que l'ecran. Sur les mouvements rapides, l'image reelle est repetee pour eviter le dedoublement.",
-        );
+            "Adds a frame between two captured frames, when the game is slower than the screen. On fast moves, the real frame is repeated to avoid ghosting.",
+            "Añade una imagen entre dos imágenes capturadas, cuando el juego es más lento que la pantalla. En movimientos rápidos, la imagen real se repite para evitar el doble contorno.",
+            "Fügt ein Bild zwischen zwei aufgenommenen Bildern ein, wenn das Spiel langsamer ist als der Bildschirm. Bei schnellen Bewegungen wird das echte Bild wiederholt, um Doppelkonturen zu vermeiden.",
+        ));
         if profile.frame_gen {
-            ui.label(
+            ui.label(tr(
+                l,
                 "Fondu pour l'instant, pas de modele. Baisse la frequence du jeu un peu sous la moitie de l'ecran.",
-            );
-            ui.small(
+                "A blend for now, no model. Lower the game frame rate a bit below half of the screen.",
+                "De momento es una mezcla, sin modelo. Baja la frecuencia del juego un poco por debajo de la mitad de la pantalla.",
+                "Vorerst eine Mischung, kein Modell. Stelle die Bildrate des Spiels etwas unter die Hälfte des Bildschirms.",
+            ));
+            ui.small(tr(
+                l,
                 "AMD Fluid Motion Frames et NVIDIA Smooth Motion font la meme chose dans le pilote, avec leurs propres algorithmes. Ici c'est un fondu, pas le leur.",
-            );
+                "AMD Fluid Motion Frames and NVIDIA Smooth Motion do the same in the driver, with their own algorithms. Here it is a blend, not theirs.",
+                "AMD Fluid Motion Frames y NVIDIA Smooth Motion hacen lo mismo en el controlador, con sus propios algoritmos. Aquí es una mezcla, no la suya.",
+                "AMD Fluid Motion Frames und NVIDIA Smooth Motion machen dasselbe im Treiber, mit ihren eigenen Algorithmen. Hier ist es eine Mischung, nicht ihre.",
+            ));
         }
         ui.checkbox(
             &mut profile.borderless,
-            "Plein ecran sans bordure sur la fenetre du jeu",
+            tr(
+                l,
+                "Plein ecran sans bordure sur la fenetre du jeu",
+                "Borderless fullscreen on the game window",
+                "Pantalla completa sin bordes en la ventana del juego",
+                "Randloses Vollbild für das Spielfenster",
+            ),
         )
-        .on_hover_text(
+        .on_hover_text(tr(
+            l,
             "Retire les bordures de la fenetre du jeu et l'etire sur l'ecran. L'overlay lit cette fenetre.",
-        );
+            "Removes the borders of the game window and stretches it over the screen. The overlay reads this window.",
+            "Quita los bordes de la ventana del juego y la estira por la pantalla. El overlay lee esta ventana.",
+            "Entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm. Das Overlay liest dieses Fenster.",
+        ));
         ui.checkbox(
             &mut profile.topmost,
-            "Garder la fenetre du jeu au premier plan",
+            tr(
+                l,
+                "Garder la fenetre du jeu au premier plan",
+                "Keep the game window on top",
+                "Mantener la ventana del juego al frente",
+                "Spielfenster im Vordergrund halten",
+            ),
         )
-        .on_hover_text("La fenetre du jeu reste devant les autres fenetres.");
+        .on_hover_text(tr(
+            l,
+            "La fenetre du jeu reste devant les autres fenetres.",
+            "The game window stays in front of other windows.",
+            "La ventana del juego sigue delante de otras ventanas.",
+            "Das Spielfenster bleibt vor anderen Fenstern.",
+        ));
         ui.horizontal(|ui| {
             ui.checkbox(
                 &mut profile.show_stats,
-                "Afficher les compteurs sur le jeu",
+                tr(
+                    l,
+                    "Afficher les compteurs sur le jeu",
+                    "Show counters over the game",
+                    "Mostrar contadores sobre el juego",
+                    "Zähler über dem Spiel anzeigen",
+                ),
             )
-            .on_hover_text(
+            .on_hover_text(tr(
+                l,
                 "Petit cadre noir en haut a droite : images du jeu, images generees, frequence de l'ecran. Le raccourci fait la meme chose.",
-            );
+                "Small black box at the top right: game frames, generated frames, screen refresh rate. The hotkey does the same.",
+                "Pequeño recuadro negro arriba a la derecha: imágenes del juego, imágenes generadas, frecuencia de la pantalla. El atajo hace lo mismo.",
+                "Kleiner schwarzer Kasten oben rechts: Bilder des Spiels, erzeugte Bilder, Bildwiederholrate des Bildschirms. Das Tastenkürzel macht dasselbe.",
+            ));
             // Second path to the same switch, for when the keys do not answer.
             if ui
-                .button("Basculer maintenant")
-                .on_hover_text("Meme chose que le raccourci des compteurs, sans le clavier.")
+                .button(tr(l, "Basculer maintenant", "Switch now", "Cambiar ahora", "Jetzt umschalten"))
+                .on_hover_text(tr(
+                    l,
+                    "Meme chose que le raccourci des compteurs, sans le clavier.",
+                    "Same as the counter hotkey, without the keyboard.",
+                    "Lo mismo que el atajo de contadores, sin el teclado.",
+                    "Dasselbe wie das Zähler-Tastenkürzel, ohne Tastatur.",
+                ))
                 .clicked()
             {
                 profile.show_stats = !profile.show_stats;
             }
         });
-        ui.checkbox(&mut profile.vsync, "Synchronisation verticale")
-            .on_hover_text("Attend le rafraichissement de l'ecran. Pas d'image dechiree, un peu plus de latence.");
+        ui.checkbox(
+            &mut profile.vsync,
+            tr(
+                l,
+                "Synchronisation verticale",
+                "Vertical sync",
+                "Sincronización vertical",
+                "Vertikale Synchronisation",
+            ),
+        )
+        .on_hover_text(tr(
+            l,
+            "Attend le rafraichissement de l'ecran. Pas d'image dechiree, un peu plus de latence.",
+            "Waits for the screen refresh. No torn picture, a bit more latency.",
+            "Espera al refresco de la pantalla. Sin imagen rasgada, un poco más de latencia.",
+            "Wartet auf die Bildwiederholung des Bildschirms. Kein zerrissenes Bild, etwas mehr Latenz.",
+        ));
         if !profile.vsync {
             ui.checkbox(
                 &mut profile.allow_tearing,
-                "Autoriser le tearing (image qui peut se dechirer)",
+                tr(
+                    l,
+                    "Autoriser le tearing (image qui peut se dechirer)",
+                    "Allow tearing (picture may tear)",
+                    "Permitir tearing (la imagen puede rasgarse)",
+                    "Tearing erlauben (Bild kann reißen)",
+                ),
             )
-            .on_hover_text("Affiche sans attendre l'ecran. Latence plus basse, mais l'image peut se dechirer.");
+            .on_hover_text(tr(
+                l,
+                "Affiche sans attendre l'ecran. Latence plus basse, mais l'image peut se dechirer.",
+                "Shows without waiting for the screen. Lower latency, but the picture may tear.",
+                "Muestra sin esperar a la pantalla. Menos latencia, pero la imagen puede rasgarse.",
+                "Zeigt ohne auf den Bildschirm zu warten. Geringere Latenz, aber das Bild kann reißen.",
+            ));
         }
 
         ui.horizontal(|ui| {
-            ui.label("Carte graphique")
-                .on_hover_text("Carte qui fait le calcul de l'image.");
+            ui.label(tr(l, "Carte graphique", "Graphics card", "Tarjeta gráfica", "Grafikkarte"))
+                .on_hover_text(tr(
+                    l,
+                    "Carte qui fait le calcul de l'image.",
+                    "Card that does the picture compute.",
+                    "Tarjeta que hace el cálculo de la imagen.",
+                    "Karte, die das Bild berechnet.",
+                ));
+            let default_card = tr(l, "Carte par defaut", "Default card", "Tarjeta predeterminada", "Standardskarte");
             let current = match profile.adapter {
                 index if index >= 0 => adapters
                     .iter()
                     .find(|a| a.index == index)
                     .map(|a| a.label())
-                    .unwrap_or_else(|| "Carte par defaut".to_string()),
-                _ => "Carte par defaut".to_string(),
+                    .unwrap_or_else(|| default_card.to_string()),
+                _ => default_card.to_string(),
             };
             egui::ComboBox::from_id_salt("gpu-adapter")
                 .selected_text(current)
                 .width(260.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut profile.adapter, -1, "Carte par defaut")
-                        .on_hover_text("La carte choisie par Windows.");
+                    ui.selectable_value(&mut profile.adapter, -1, default_card)
+                        .on_hover_text(tr(
+                            l,
+                            "La carte choisie par Windows.",
+                            "The card chosen by Windows.",
+                            "La tarjeta elegida por Windows.",
+                            "Die von Windows gewählte Karte.",
+                        ));
                     for adapter in &adapters {
                         ui.selectable_value(&mut profile.adapter, adapter.index, adapter.label());
                     }
                 });
-            ui.small("(redemarrer)");
+            ui.small(tr(l, "(redemarrer)", "(restart)", "(reiniciar)", "(neu starten)"));
         });
         if adapters.len() > 1 {
-            ui.small("Prends la carte dediee, pas la puce integree, si le jeu est sur la puce.");
+            ui.small(tr(
+                l,
+                "Prends la carte dediee, pas la puce integree, si le jeu est sur la puce.",
+                "Pick the dedicated card, not the integrated chip, if the game runs on the chip.",
+                "Elige la tarjeta dedicada, no el chip integrado, si el juego corre en el chip.",
+                "Nimm die dedizierte Karte, nicht den integrierten Chip, wenn das Spiel auf dem Chip läuft.",
+            ));
         }
 
         if profile.mode.uses_aspect_mode() {
             ui.horizontal(|ui| {
-                ui.label("Cadrage");
+                ui.label(tr(l, "Cadrage", "Framing", "Encuadre", "Bildlage"));
                 egui::ComboBox::from_id_salt("aspect-mode")
-                    .selected_text(profile.aspect.label())
+                    .selected_text(profile.aspect.label_in(l))
                     .width(190.0)
                     .show_ui(ui, |ui| {
                         for aspect in crate::settings::AspectMode::ALL {
-                            ui.selectable_value(&mut profile.aspect, aspect, aspect.label());
+                            ui.selectable_value(&mut profile.aspect, aspect, aspect.label_in(l));
                         }
                     });
             });
         }
 
         ui.horizontal(|ui| {
-            ui.label("Ecran de sortie");
+            ui.label(tr(l, "Ecran de sortie", "Output screen", "Pantalla de salida", "Ausgabebildschirm"));
+            let game_screen = tr(l, "Ecran du jeu", "Game screen", "Pantalla del juego", "Bildschirm des Spiels");
             let current = match profile.output_monitor {
                 index if index >= 0 => monitors
                     .iter()
                     .find(|m| m.index == index)
                     .map(|m| m.label())
-                    .unwrap_or_else(|| "Ecran du jeu".to_string()),
-                _ => "Ecran du jeu".to_string(),
+                    .unwrap_or_else(|| game_screen.to_string()),
+                _ => game_screen.to_string(),
             };
             egui::ComboBox::from_id_salt("output-monitor")
                 .selected_text(current)
                 .width(260.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut profile.output_monitor, -1, "Ecran du jeu");
+                    ui.selectable_value(&mut profile.output_monitor, -1, game_screen);
                     for monitor in &monitors {
                         ui.selectable_value(
                             &mut profile.output_monitor,
@@ -438,111 +638,189 @@ impl FrameScaleApp {
                         );
                     }
                 });
-            ui.label("(redemarrer pour appliquer)");
+            ui.label(tr(
+                l,
+                "(redemarrer pour appliquer)",
+                "(restart to apply)",
+                "(reiniciar para aplicar)",
+                "(neu starten, um es anzuwenden)",
+            ));
         });
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if self.engine.is_running() {
-                if ui.button("Arreter").clicked() {
+                if ui.button(tr(l, "Arreter", "Stop", "Detener", "Stoppen")).clicked() {
                     self.engine.stop();
                 }
-            } else if ui.button("Demarrer").clicked() {
+            } else if ui.button(tr(l, "Demarrer", "Start", "Iniciar", "Starten")).clicked() {
                 self.engine.start();
             }
             ui.label(if self.engine.is_running() {
-                "En cours"
+                tr(l, "En cours", "Running", "En marcha", "Läuft")
             } else {
-                "Arrete"
+                tr(l, "Arrete", "Stopped", "Detenido", "Gestoppt")
             });
         });
     }
 
     fn hotkeys_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Raccourcis");
+        let l = self.engine.settings.language;
+        section(ui, tr(l, "Raccourcis", "Hotkeys", "Atajos", "Tastenkürzel"));
         let choices = self.hotkey_choices.clone();
         let mut changed = false;
         changed |= hotkey_row(
             ui,
-            "Demarrer / arreter",
+            tr(l, "Demarrer / arreter", "Start / stop", "Iniciar / detener", "Starten / stoppen"),
             &mut self.engine.profile.toggle_scale,
             &choices,
         );
         changed |= hotkey_row(
             ui,
-            "Plein ecran sans bordure",
+            tr(
+                l,
+                "Plein ecran sans bordure",
+                "Borderless fullscreen",
+                "Pantalla completa sin bordes",
+                "Randloses Vollbild",
+            ),
             &mut self.engine.profile.toggle_borderless,
             &choices,
         );
         changed |= hotkey_row(
             ui,
-            "Filtre suivant",
+            tr(l, "Filtre suivant", "Next filter", "Filtro siguiente", "Nächster Filter"),
             &mut self.engine.profile.cycle_mode,
             &choices,
         );
         changed |= hotkey_row(
             ui,
-            "Afficher / cacher les compteurs",
+            tr(
+                l,
+                "Afficher / cacher les compteurs",
+                "Show / hide counters",
+                "Mostrar / ocultar contadores",
+                "Zähler zeigen / verbergen",
+            ),
             &mut self.engine.profile.toggle_stats,
             &choices,
         );
         changed |= hotkey_row(
             ui,
-            "Prereglage suivant",
+            tr(
+                l,
+                "Prereglage suivant",
+                "Next preset",
+                "Siguiente ajuste",
+                "Nächste Voreinstellung",
+            ),
             &mut self.engine.profile.cycle_preset,
             &choices,
         );
         if changed {
             self.engine.rebind_hotkeys();
         }
-        ui.label("Un raccourci sans Ctrl, Alt ou Shift n'est pas enregistre.");
+        ui.label(tr(
+            l,
+            "Un raccourci sans Ctrl, Alt ou Shift n'est pas enregistre.",
+            "A hotkey without Ctrl, Alt or Shift is not registered.",
+            "Un atajo sin Ctrl, Alt o Shift no se registra.",
+            "Ein Tastenkürzel ohne Ctrl, Alt oder Shift wird nicht registriert.",
+        ));
         for state in self.engine.hotkey_states() {
             if state.registered {
-                ui.small(format!("{} : pret", state.label));
+                ui.small(format!(
+                    "{}{}",
+                    state.label,
+                    tr(l, " : pret", " : ready", " : listo", " : bereit")
+                ));
             } else {
                 ui.small(format!(
-                    "{} : deja pris par un autre programme, surveille au clavier",
-                    state.label
+                    "{}{}",
+                    state.label,
+                    tr(
+                        l,
+                        " : deja pris par un autre programme, surveille au clavier",
+                        " : already taken by another program, watched in the keyboard",
+                        " : ya usado por otro programa, vigilado en el teclado",
+                        " : schon von einem anderen Programm belegt, wird über die Tastatur überwacht",
+                    )
                 ));
             }
         }
     }
 
     fn profile_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Profil par jeu");
+        let l = self.engine.settings.language;
+        section(ui, tr(l, "Profil par jeu", "Profile per game", "Perfil por juego", "Profil pro Spiel"));
         let exe = self
             .engine
             .target
             .as_ref()
             .map(|t| t.exe.clone())
-            .unwrap_or_else(|| "(aucune fenetre)".to_string());
-        ui.label(format!("Fichier du jeu : {exe}"));
+            .unwrap_or_else(|| {
+                tr(l, "(aucune fenetre)", "(no window)", "(ninguna ventana)", "(kein Fenster)").to_string()
+            });
+        ui.label(format!(
+            "{}{exe}",
+            tr(l, "Fichier du jeu : ", "Game file: ", "Archivo del juego: ", "Spieldatei: ")
+        ));
 
         let has_profile = self.engine.settings.find(&exe).is_some();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.engine.target.is_some(), egui::Button::new("Enregistrer le profil"))
+                .add_enabled(
+                    self.engine.target.is_some(),
+                    egui::Button::new(tr(l, "Enregistrer le profil", "Save profile", "Guardar perfil", "Profil speichern")),
+                )
                 .clicked()
             {
                 self.engine.save_profile();
             }
             if ui
-                .add_enabled(has_profile, egui::Button::new("Supprimer le profil"))
+                .add_enabled(
+                    has_profile,
+                    egui::Button::new(tr(l, "Supprimer le profil", "Delete profile", "Eliminar perfil", "Profil löschen")),
+                )
                 .clicked()
             {
                 self.engine.delete_profile();
             }
-            if ui.button("Reglages par defaut").clicked() {
+            if ui
+                .button(tr(
+                    l,
+                    "Reglages par defaut",
+                    "Default settings",
+                    "Ajustes predeterminados",
+                    "Standardeinstellungen",
+                ))
+                .clicked()
+            {
                 self.engine.reset_profile();
             }
-            if ui.button("Ouvrir le dossier des profils").clicked() {
+            if ui
+                .button(tr(
+                    l,
+                    "Ouvrir le dossier des profils",
+                    "Open the profile folder",
+                    "Abrir la carpeta de perfiles",
+                    "Profilordner öffnen",
+                ))
+                .clicked()
+            {
                 let dir = crate::settings::data_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
             }
             if ui
-                .button("Ouvrir le journal")
-                .on_hover_text("Fichier log.txt : erreurs et messages de l'application.")
+                .button(tr(l, "Ouvrir le journal", "Open the log", "Abrir el registro", "Protokoll öffnen"))
+                .on_hover_text(tr(
+                    l,
+                    "Fichier log.txt : erreurs et messages de l'application.",
+                    "log.txt file: errors and messages of the application.",
+                    "Archivo log.txt: errores y mensajes de la aplicación.",
+                    "Datei log.txt: Fehler und Meldungen der Anwendung.",
+                ))
                 .clicked()
             {
                 let path = settings::log_file();
@@ -553,9 +831,24 @@ impl FrameScaleApp {
 
         let count = self.engine.settings.profiles.len();
         if count == 0 {
-            ui.label("Aucun profil enregistre.");
+            ui.label(tr(
+                l,
+                "Aucun profil enregistre.",
+                "No saved profile.",
+                "Ningún perfil guardado.",
+                "Kein gespeichertes Profil.",
+            ));
         } else {
-            ui.label(format!("{count} profil(s) enregistre(s) :"));
+            ui.label(format!(
+                "{count}{}",
+                tr(
+                    l,
+                    " profil(s) enregistre(s) :",
+                    " saved profile(s):",
+                    " perfil(es) guardado(s):",
+                    " gespeicherte(s) Profil(e):",
+                )
+            ));
             let profiles = self.engine.settings.profiles.clone();
             let mut load: Option<String> = None;
             egui::ScrollArea::vertical()
@@ -563,8 +856,15 @@ impl FrameScaleApp {
                 .show(ui, |ui| {
                     for profile in &profiles {
                         ui.horizontal(|ui| {
-                            ui.label(format!("• {} — {}", profile.exe, profile.mode.label()));
-                            if ui.small_button("Charger").clicked() {
+                            ui.label(format!(
+                                "• {} — {}",
+                                profile.exe,
+                                profile.mode.label_in(l)
+                            ));
+                            if ui
+                                .small_button(tr(l, "Charger", "Load", "Cargar", "Laden"))
+                                .clicked()
+                            {
                                 load = Some(profile.exe.clone());
                             }
                         });
@@ -579,16 +879,31 @@ impl FrameScaleApp {
                     self.select_index(index);
                 } else if let Some(profile) = profiles.iter().find(|p| p.exe.eq_ignore_ascii_case(&exe)) {
                     self.engine.profile = profile.clone();
-                    self.engine.message =
-                        format!("Profil {exe} charge. Lance le jeu pour l'appliquer.");
+                    self.engine.message = format!(
+                        "{}{exe}{}",
+                        tr(l, "Profil ", "Profile ", "Perfil ", "Profil "),
+                        tr(
+                            l,
+                            " charge. Lance le jeu pour l'appliquer.",
+                            " loaded. Start the game to apply it.",
+                            " cargado. Inicia el juego para aplicarlo.",
+                            " geladen. Starte das Spiel, um es anzuwenden.",
+                        )
+                    );
                 }
             }
         }
     }
 
     fn amd_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("AMD Software")
-            .on_hover_text("AMD Software n'a pas d'API pour les autres programmes. FrameScale le detecte et peut l'ouvrir.");
+        let l = self.engine.settings.language;
+        ui.label("AMD Software").on_hover_text(tr(
+            l,
+            "AMD Software n'a pas d'API pour les autres programmes. FrameScale le detecte et peut l'ouvrir.",
+            "AMD Software has no API for other programs. FrameScale detects it and can open it.",
+            "AMD Software no tiene API para otros programas. FrameScale lo detecta y puede abrirlo.",
+            "AMD Software hat keine API für andere Programme. FrameScale erkennt es und kann es öffnen.",
+        ));
         match win::amd_software() {
             Some(amd) => {
                 let version = if amd.version.is_empty() {
@@ -597,126 +912,329 @@ impl FrameScaleApp {
                     format!(", version {}", amd.version)
                 };
                 ui.label(format!(
-                    "{} detecte{} (pilote {}).",
-                    amd.edition, version, amd.driver
+                    "{}{}{} ({}{}).",
+                    amd.edition,
+                    tr(l, " detecte", " detected", " detectado", " erkannt"),
+                    version,
+                    tr(l, "pilote ", "driver ", "controlador ", "Treiber "),
+                    amd.driver
                 ));
-                if ui.button("Ouvrir AMD Software").clicked() {
+                if ui
+                    .button(tr(l, "Ouvrir AMD Software", "Open AMD Software", "Abrir AMD Software", "AMD Software öffnen"))
+                    .clicked()
+                {
                     match amd.open() {
-                        Ok(()) => self.engine.message = "AMD Software lance.".to_string(),
+                        Ok(()) => {
+                            self.engine.message = tr(
+                                l,
+                                "AMD Software lance.",
+                                "AMD Software started.",
+                                "AMD Software iniciado.",
+                                "AMD Software gestartet.",
+                            )
+                            .to_string()
+                        }
                         Err(err) => self.engine.message = format!("AMD Software : {err}"),
                     }
                 }
             }
             None => {
-                ui.label("AMD Software non detecte sur ce PC.");
+                ui.label(tr(
+                    l,
+                    "AMD Software non detecte sur ce PC.",
+                    "AMD Software not detected on this PC.",
+                    "AMD Software no detectado en este PC.",
+                    "AMD Software auf diesem PC nicht erkannt.",
+                ));
             }
         }
 
         match &self.adlx {
             Some(monitor) => match monitor.latest() {
                 Some(metrics) => {
-                    ui.label(format!("Compteurs AMD : {}.", metrics.summary()));
+                    ui.label(format!(
+                        "{}{}.",
+                        tr(l, "Compteurs AMD : ", "AMD counters: ", "Contadores AMD: ", "AMD-Zähler: "),
+                        metrics.summary()
+                    ));
                 }
                 None => {
-                    ui.small("Compteurs AMD : lecture en cours...");
+                    ui.small(tr(
+                        l,
+                        "Compteurs AMD : lecture en cours...",
+                        "AMD counters: reading...",
+                        "Contadores AMD: leyendo...",
+                        "AMD-Zähler: wird gelesen...",
+                    ));
                 }
             },
             None => {
-                ui.small("Compteurs AMD indisponibles (ADLX). Voir le journal.");
+                ui.small(tr(
+                    l,
+                    "Compteurs AMD indisponibles (ADLX). Voir le journal.",
+                    "AMD counters not available (ADLX). See the log.",
+                    "Contadores AMD no disponibles (ADLX). Ver el registro.",
+                    "AMD-Zähler nicht verfügbar (ADLX). Siehe Protokoll.",
+                ));
             }
         }
     }
 
     fn app_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Application");
+        let l = self.engine.settings.language;
+        section(ui, tr(l, "Application", "Application", "Aplicación", "Anwendung"));
+
+        ui.horizontal(|ui| {
+            ui.label(tr(l, "Langue", "Language", "Idioma", "Sprache"));
+            let mut chosen = l;
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(l.label())
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for option in Lang::ALL {
+                        ui.selectable_value(&mut chosen, option, option.label());
+                    }
+                });
+            if chosen != l {
+                self.engine.settings.language = chosen;
+                lang::set_current(chosen);
+                self.engine.message = format!(
+                    "{}{}.",
+                    tr(chosen, "Langue : ", "Language: ", "Idioma: ", "Sprache: "),
+                    chosen.label()
+                );
+                if let Err(err) = crate::settings::save(&self.engine.settings) {
+                    self.engine.message = format!(
+                        "{}{err:#}",
+                        tr(
+                            chosen,
+                            "Enregistrement impossible : ",
+                            "Save not possible: ",
+                            "Guardado imposible: ",
+                            "Speichern nicht möglich: ",
+                        )
+                    );
+                }
+            }
+        });
+        ui.add_space(4.0);
+
         self.amd_ui(ui);
         ui.add_space(4.0);
         if ui
             .checkbox(
                 &mut self.engine.settings.auto_start,
-                "Demarrer quand le jeu choisi passe au premier plan",
+                tr(
+                    l,
+                    "Demarrer quand le jeu choisi passe au premier plan",
+                    "Start when the chosen game comes to the foreground",
+                    "Iniciar cuando el juego elegido pasa al primer plano",
+                    "Starten, wenn das gewählte Spiel in den Vordergrund kommt",
+                ),
             )
             .changed()
         {
             if let Err(err) = crate::settings::save(&self.engine.settings) {
-                self.engine.message = format!("Enregistrement impossible : {err:#}");
+                self.engine.message = format!(
+                    "{}{err:#}",
+                    tr(
+                        l,
+                        "Enregistrement impossible : ",
+                        "Save not possible: ",
+                        "Guardado imposible: ",
+                        "Speichern nicht möglich: ",
+                    )
+                );
             }
         }
 
         let mut startup = self.start_with_windows;
         if ui
-            .checkbox(&mut startup, "Lancer au demarrage de Windows")
+            .checkbox(
+                &mut startup,
+                tr(
+                    l,
+                    "Lancer au demarrage de Windows",
+                    "Start with Windows",
+                    "Iniciar al arrancar Windows",
+                    "Mit Windows starten",
+                ),
+            )
             .changed()
         {
             match win::set_start_with_windows(startup) {
                 Ok(()) => {
                     self.start_with_windows = startup;
                     self.engine.message = if startup {
-                        "Ajoute au demarrage de Windows.".to_string()
+                        tr(
+                            l,
+                            "Ajoute au demarrage de Windows.",
+                            "Added to Windows startup.",
+                            "Añadido al inicio de Windows.",
+                            "Zum Windows-Start hinzugefügt.",
+                        )
+                        .to_string()
                     } else {
-                        "Retire du demarrage de Windows.".to_string()
+                        tr(
+                            l,
+                            "Retire du demarrage de Windows.",
+                            "Removed from Windows startup.",
+                            "Quitado del inicio de Windows.",
+                            "Vom Windows-Start entfernt.",
+                        )
+                        .to_string()
                     };
                 }
                 Err(err) => {
-                    self.engine.message = format!("Demarrage Windows : {err}");
+                    self.engine.message = format!(
+                        "{}{err}",
+                        tr(l, "Demarrage Windows : ", "Windows startup: ", "Inicio de Windows: ", "Windows-Start: ")
+                    );
                 }
             }
         }
     }
 
     fn help_ui(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Aide : que fait chaque reglage ?", |ui| {
-            for mode in ScaleMode::ALL {
-                ui.label(format!("• {} : {}", mode.label(), mode.help()));
-            }
-            ui.add_space(4.0);
-            ui.label("• Nettete : affutage du filtre. 0 = doux, 1 = tres net.");
-            ui.label(
-                "• Generer une image : ajoute une image entre deux images capturees. Fondu simple pour l'instant.",
-            );
-            ui.label(
-                "• Plein ecran sans bordure : retire les bordures de la fenetre du jeu et l'etire sur l'ecran.",
-            );
-            ui.label("• Garder au premier plan : la fenetre du jeu reste devant les autres.");
-            ui.label(
-                "• Compteurs : petit cadre sombre en haut a droite, avec les images par seconde, le temps d'une image et une courbe. Raccourci Ctrl+Alt+O.",
-            );
-            ui.label(
-                "• Prereglages : la liste des reglages prets. Le raccourci Ctrl+Alt+P passe de l'un a l'autre.",
-            );
-            ui.label(
-                "• Enregistrer ce preset : garde tes reglages d'image sous un nom, dans le meme fichier que les profils. Supprimer ce preset les retire.",
-            );
-            ui.label(
-                "• Premier plan : l'image agrandie et les compteurs se remettent devant les autres fenetres, meme si le jeu change le sien. La souris et le clavier traversent l'image et le panneau : le jeu les garde.",
-            );
-            ui.label(
-                "• Synchronisation verticale : pas d'image dechiree, un peu plus de latence.",
-            );
-            ui.label(
-                "• Tearing : affichage sans attente. Latence plus basse, image qui peut se dechirer.",
-            );
-            ui.label("• Cadrage : remplir deforme un peu. Conserver le ratio met des bandes noires.");
-            ui.label("• Ecran de sortie : ecran ou s'affiche l'overlay.");
-            ui.label(
-                "• Carte graphique : celle qui fait le calcul. Prends la carte dediee si le jeu tourne sur la puce integree.",
-            );
-            ui.label(
-                "• Profil par jeu : les reglages sont gardes par nom de fichier du jeu, et recharges quand tu choisis ce jeu.",
-            );
-            ui.label(
-                "• Voir le resultat sans jeu : lance `framescale.exe --demo`. Une fenetre de test defile, l'agrandissement s'affiche en plein ecran, et Echap ferme tout.",
-            );
-            ui.label(
-                "• Reglages par defaut : remet FSR 1, nettete 0,35 et la synchronisation verticale, sans enregistrer.",
-            );
-            ui.label(
-                "• Fermer la fenetre : FrameScale reste dans la zone de notification, a cote de l'heure, et continue de traiter le jeu. Un clic sur l'icone rouvre la fenetre, un clic droit propose Ouvrir ou Quitter.",
-            );
-        });
+        let l = self.engine.settings.language;
+        ui.collapsing(
+            tr(
+                l,
+                "Aide : que fait chaque reglage ?",
+                "Help: what does each setting do?",
+                "Ayuda: ¿qué hace cada ajuste?",
+                "Hilfe: Was macht jede Einstellung?",
+            ),
+            |ui| {
+                for mode in ScaleMode::ALL {
+                    ui.label(format!("• {} : {}", mode.label_in(l), mode.help_in(l)));
+                }
+                ui.add_space(4.0);
+                ui.label(tr(
+                    l,
+                    "• Nettete : affutage du filtre. 0 = doux, 1 = tres net.",
+                    "• Sharpness: filter sharpening. 0 = soft, 1 = very sharp.",
+                    "• Nitidez: ajuste del filtro. 0 = suave, 1 = muy nítido.",
+                    "• Schärfe: Schärfung des Filters. 0 = weich, 1 = sehr scharf.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Generer une image : ajoute une image entre deux images capturees. Fondu simple pour l'instant.",
+                    "• Generate a frame: adds a frame between two captured frames. Simple blend for now.",
+                    "• Generar una imagen: añade una imagen entre dos imágenes capturadas. Mezcla simple por ahora.",
+                    "• Bild erzeugen: fügt ein Bild zwischen zwei aufgenommenen Bildern ein. Vorerst eine einfache Mischung.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Plein ecran sans bordure : retire les bordures de la fenetre du jeu et l'etire sur l'ecran.",
+                    "• Borderless fullscreen: removes the borders of the game window and stretches it over the screen.",
+                    "• Pantalla completa sin bordes: quita los bordes de la ventana del juego y la estira por la pantalla.",
+                    "• Randloses Vollbild: entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Garder au premier plan : la fenetre du jeu reste devant les autres.",
+                    "• Keep on top: the game window stays in front of the others.",
+                    "• Mantener al frente: la ventana del juego sigue delante de las demás.",
+                    "• Im Vordergrund halten: das Spielfenster bleibt vor den anderen.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Compteurs : petit cadre sombre en haut a droite, avec les images par seconde, le temps d'une image et une courbe. Raccourci Ctrl+Alt+O.",
+                    "• Counters: small dark box at the top right, with frames per second, frame time and a curve. Hotkey Ctrl+Alt+O.",
+                    "• Contadores: pequeño recuadro oscuro arriba a la derecha, con las imágenes por segundo, el tiempo de una imagen y una curva. Atajo Ctrl+Alt+O.",
+                    "• Zähler: kleiner dunkler Kasten oben rechts, mit Bildern pro Sekunde, Bildzeit und einer Kurve. Tastenkürzel Ctrl+Alt+O.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Prereglages : la liste des reglages prets. Le raccourci Ctrl+Alt+P passe de l'un a l'autre.",
+                    "• Presets: the list of ready-made settings. The Ctrl+Alt+P hotkey passes from one to the next.",
+                    "• Ajustes: la lista de ajustes listos. El atajo Ctrl+Alt+P pasa de uno a otro.",
+                    "• Voreinstellungen: die Liste der fertigen Einstellungen. Das Tastenkürzel Ctrl+Alt+P wechselt von einer zur nächsten.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Enregistrer ce preset : garde tes reglages d'image sous un nom, dans le meme fichier que les profils. Supprimer ce preset les retire.",
+                    "• Save this preset: keeps your picture settings under a name, in the same file as the profiles. Delete this preset removes them.",
+                    "• Guardar este ajuste: guarda tus ajustes de imagen con un nombre, en el mismo archivo que los perfiles. Eliminar este ajuste los quita.",
+                    "• Voreinstellung speichern: speichert deine Bildeinstellungen unter einem Namen, in derselben Datei wie die Profile. Voreinstellung löschen entfernt sie.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Premier plan : l'image agrandie et les compteurs se remettent devant les autres fenetres, meme si le jeu change le sien. La souris et le clavier traversent l'image et le panneau : le jeu les garde.",
+                    "• On top: the enlarged picture and the counters go back in front of other windows, even if the game changes its own. The mouse and keyboard go through the picture and the panel: the game keeps them.",
+                    "• Al frente: la imagen ampliada y los contadores se ponen delante de otras ventanas, aunque el juego cambie la suya. El ratón y el teclado atraviesan la imagen y el panel: el juego los conserva.",
+                    "• Im Vordergrund: das vergrößerte Bild und die Zähler kommen vor andere Fenster, auch wenn das Spiel sein eigenes ändert. Maus und Tastatur gehen durch Bild und Panel: das Spiel behält sie.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Synchronisation verticale : pas d'image dechiree, un peu plus de latence.",
+                    "• Vertical sync: no torn picture, a bit more latency.",
+                    "• Sincronización vertical: sin imagen rasgada, un poco más de latencia.",
+                    "• Vertikale Synchronisation: kein zerrissenes Bild, etwas mehr Latenz.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Tearing : affichage sans attente. Latence plus basse, image qui peut se dechirer.",
+                    "• Tearing: shows without waiting. Lower latency, picture may tear.",
+                    "• Tearing: muestra sin esperar. Menos latencia, la imagen puede rasgarse.",
+                    "• Tearing: zeigt ohne Warten. Geringere Latenz, das Bild kann reißen.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Cadrage : remplir deforme un peu. Conserver le ratio met des bandes noires.",
+                    "• Framing: fill distorts a bit. Keep the ratio puts black bars.",
+                    "• Encuadre: llenar deforma un poco. Mantener la proporción pone barras negras.",
+                    "• Bildlage: Füllen verzerrt etwas. Verhältnis halten bringt schwarze Balken.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Ecran de sortie : ecran ou s'affiche l'overlay.",
+                    "• Output screen: screen where the overlay shows.",
+                    "• Pantalla de salida: pantalla donde se muestra el overlay.",
+                    "• Ausgabebildschirm: Bildschirm, auf dem das Overlay erscheint.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Carte graphique : celle qui fait le calcul. Prends la carte dediee si le jeu tourne sur la puce integree.",
+                    "• Graphics card: the one that does the compute. Pick the dedicated card if the game runs on the integrated chip.",
+                    "• Tarjeta gráfica: la que hace el cálculo. Elige la tarjeta dedicada si el juego corre en el chip integrado.",
+                    "• Grafikkarte: die rechnet. Nimm die dedizierte Karte, wenn das Spiel auf dem integrierten Chip läuft.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Profil par jeu : les reglages sont gardes par nom de fichier du jeu, et recharges quand tu choisis ce jeu.",
+                    "• Profile per game: settings are kept by game file name, and loaded again when you choose this game.",
+                    "• Perfil por juego: los ajustes se guardan por nombre de archivo del juego, y se recargan al elegir ese juego.",
+                    "• Profil pro Spiel: Einstellungen werden nach Spieldateiname gespeichert und geladen, wenn du dieses Spiel wählst.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Voir le resultat sans jeu : lance `framescale.exe --demo`. Une fenetre de test defile, l'agrandissement s'affiche en plein ecran, et Echap ferme tout.",
+                    "• See the result without a game: run `framescale.exe --demo`. A test window scrolls, the upscale shows fullscreen, and Esc closes all.",
+                    "• Ver el resultado sin juego: ejecuta `framescale.exe --demo`. Una ventana de prueba se mueve, la ampliación se muestra a pantalla completa y Esc cierra todo.",
+                    "• Ergebnis ohne Spiel sehen: starte `framescale.exe --demo`. Ein Testfenster läuft, die Vergrößerung erscheint im Vollbild, und Esc schließt alles.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Reglages par defaut : remet FSR 1, nettete 0,35 et la synchronisation verticale, sans enregistrer.",
+                    "• Default settings: puts back FSR 1, sharpness 0.35 and vertical sync, without saving.",
+                    "• Ajustes predeterminados: vuelve a poner FSR 1, nitidez 0,35 y sincronización vertical, sin guardar.",
+                    "• Standardeinstellungen: setzt FSR 1, Schärfe 0,35 und vertikale Synchronisation zurück, ohne zu speichern.",
+                ));
+                ui.label(tr(
+                    l,
+                    "• Fermer la fenetre : FrameScale reste dans la zone de notification, a cote de l'heure, et continue de traiter le jeu. Un clic sur l'icone rouvre la fenetre, un clic droit propose Ouvrir ou Quitter.",
+                    "• Close the window: FrameScale stays in the notification area, next to the clock, and keeps processing the game. A click on the icon reopens the window, a right click offers Open or Quit.",
+                    "• Cerrar la ventana: FrameScale sigue en el área de notificación, junto al reloj, y sigue procesando el juego. Un clic en el icono reabre la ventana, un clic derecho ofrece Abrir o Salir.",
+                    "• Fenster schließen: FrameScale bleibt im Infobereich neben der Uhr und verarbeitet das Spiel weiter. Ein Klick auf das Symbol öffnet das Fenster wieder, ein Rechtsklick bietet Öffnen oder Beenden.",
+                ));
+            },
+        );
     }
 
     fn status_ui(&mut self, ui: &mut egui::Ui) {
+        let l = self.engine.settings.language;
         ui.separator();
         ui.label(&self.engine.message);
         if let Some(status) = self.engine.status() {
@@ -725,19 +1243,53 @@ impl FrameScaleApp {
                     "Capture {}x{}  →  {}x{}",
                     status.src_size.0, status.src_size.1, status.dst_size.0, status.dst_size.1
                 ));
-                ui.label(format!(
-                    "• jeu {:.0} • generees {:.0} • total {:.0} images/s • {:.1} ms par image",
-                    status.base_fps, status.generated_fps, status.fps, status.frame_ms
-                ));
+                let (a, b, c, d) = (
+                    status.base_fps,
+                    status.generated_fps,
+                    status.fps,
+                    status.frame_ms,
+                );
+                let line = match l {
+                    Lang::Fr => format!("• jeu {a:.0} • generees {b:.0} • total {c:.0} images/s • {d:.1} ms par image"),
+                    Lang::En => format!("• game {a:.0} • generated {b:.0} • total {c:.0} fps • {d:.1} ms per frame"),
+                    Lang::Es => format!("• juego {a:.0} • generadas {b:.0} • total {c:.0} imág./s • {d:.1} ms por imagen"),
+                    Lang::De => format!("• Spiel {a:.0} • erzeugt {b:.0} • gesamt {c:.0} Bilder/s • {d:.1} ms pro Bild"),
+                };
+                ui.label(line);
                 if status.hz > 0 {
-                    ui.label(format!("• ecran {} Hz", status.hz));
+                    let hz = status.hz;
+                    let line = match l {
+                        Lang::Fr => format!("• ecran {hz} Hz"),
+                        Lang::En => format!("• screen {hz} Hz"),
+                        Lang::Es => format!("• pantalla {hz} Hz"),
+                        Lang::De => format!("• Bildschirm {hz} Hz"),
+                    };
+                    ui.label(line);
                 }
-                ui.label(format!("• {} images", status.frames));
+                ui.label(
+                    tr(
+                        l,
+                        "• {} images",
+                        "• {} frames",
+                        "• {} imágenes",
+                        "• {} Bilder",
+                    )
+                    .replace("{}", &status.frames.to_string()),
+                );
                 if status.generated > 0 {
-                    ui.label(format!("• {} generees", status.generated));
+                    ui.label(
+                        tr(
+                            l,
+                            "• {} generees",
+                            "• {} generated",
+                            "• {} generadas",
+                            "• {} erzeugt",
+                        )
+                        .replace("{}", &status.generated.to_string()),
+                    );
                 }
                 if status.doubling {
-                    ui.label("• doublee");
+                    ui.label(tr(l, "• doublee", "• doubled", "• duplicada", "• verdoppelt"));
                 }
             });
             if let Some(error) = status.error {
@@ -762,6 +1314,7 @@ impl eframe::App for FrameScaleApp {
         self.engine.poll_auto_start();
         self.engine.sync();
 
+        let l = self.engine.settings.language;
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::none()
@@ -773,9 +1326,15 @@ impl eframe::App for FrameScaleApp {
                     ui.label(egui::RichText::new("FrameScale").size(23.0).strong().color(CYAN));
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new("Mise a l'echelle d'une fenetre de jeu, en plein ecran")
-                            .size(13.0)
-                            .color(egui::Color32::from_rgb(0x96, 0xA1, 0xB2)),
+                        egui::RichText::new(tr(
+                            l,
+                            "Mise a l'echelle d'une fenetre de jeu, en plein ecran",
+                            "Upscales a game window to fullscreen",
+                            "Amplía una ventana de juego a pantalla completa",
+                            "Skaliert ein Spielfenster auf Vollbild",
+                        ))
+                        .size(13.0)
+                        .color(egui::Color32::from_rgb(0x96, 0xA1, 0xB2)),
                     );
                 });
             });

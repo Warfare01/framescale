@@ -34,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::WindowCapture;
 use crate::d3d::{Device, DrawRequest, Presenter, Scaler};
+use crate::lang::{self, tr, Lang};
 use crate::settings::Profile;
 use crate::win::{self, WinHandle};
 
@@ -279,6 +280,28 @@ impl PairBuffers {
     }
 }
 
+/// Labels of the four counter rows, in the chosen language.
+fn row_labels(lang: Lang) -> [(String, String); 4] {
+    [
+        (
+            tr(lang, "JEU", "GAME", "JUEGO", "SPIEL").to_string(),
+            String::new(),
+        ),
+        (
+            tr(lang, "GENEREES", "GENERATED", "GENERADAS", "ERZEUGT").to_string(),
+            String::new(),
+        ),
+        (
+            tr(lang, "ECRAN", "SCREEN", "PANTALLA", "BILDSCHIRM").to_string(),
+            String::new(),
+        ),
+        (
+            tr(lang, "MINI 10 S", "MIN 10 S", "MIN 10 S", "MIN 10 S").to_string(),
+            String::new(),
+        ),
+    ]
+}
+
 /// What the in-game panel shows. It lives in a static because the window
 /// procedure paints it, and the overlay thread fills it.
 struct HudData {
@@ -382,12 +405,7 @@ unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                     (
                         0.0,
                         0.0,
-                        [
-                            ("JEU".to_string(), String::new()),
-                            ("GENEREES".to_string(), String::new()),
-                            ("ECRAN".to_string(), String::new()),
-                            ("MINI 10 S".to_string(), String::new()),
-                        ],
+                        row_labels(lang::current()),
                         String::new(),
                         Vec::new(),
                         String::new(),
@@ -628,31 +646,37 @@ impl StatsWindow {
             preset,
             footer,
         } = metrics;
+        let lang = lang::current();
+        let unit = tr(lang, "i/s", "fps", "fps", "fps");
         if let Ok(mut slot) = HUD.lock() {
             let hud = slot.get_or_insert_with(|| HudData {
                 fps: 0.0,
                 frame_ms: 0.0,
-                rows: [
-                    ("JEU".to_string(), String::new()),
-                    ("GENEREES".to_string(), String::new()),
-                    ("ECRAN".to_string(), String::new()),
-                    ("MINI 10 S".to_string(), String::new()),
-                ],
+                rows: row_labels(lang),
                 footer: String::new(),
                 history: Vec::new(),
                 preset: String::new(),
             });
+            let labels = [
+                tr(lang, "JEU", "GAME", "JUEGO", "SPIEL"),
+                tr(lang, "GENEREES", "GENERATED", "GENERADAS", "ERZEUGT"),
+                tr(lang, "ECRAN", "SCREEN", "PANTALLA", "BILDSCHIRM"),
+                tr(lang, "MINI 10 S", "MIN 10 S", "MIN 10 S", "MIN 10 S"),
+            ];
+            for (row, label) in hud.rows.iter_mut().zip(labels) {
+                row.0 = label.to_string();
+            }
             hud.fps = total;
             hud.frame_ms = frame_ms;
-            hud.rows[0].1 = format!("{base:.0} i/s");
-            hud.rows[1].1 = format!("{generated:.0} i/s");
+            hud.rows[0].1 = format!("{base:.0} {unit}");
+            hud.rows[1].1 = format!("{generated:.0} {unit}");
             hud.rows[2].1 = if hz > 0 {
                 format!("{hz} Hz")
             } else {
                 "-".to_string()
             };
             hud.rows[3].1 = if min_base > 0.5 {
-                format!("{min_base:.0} i/s")
+                format!("{min_base:.0} {unit}")
             } else {
                 "-".to_string()
             };
@@ -1239,6 +1263,7 @@ fn run(
                         .cloned()
                         .fold(f32::INFINITY, f32::min);
                     let min_base = if min_base.is_finite() { min_base } else { 0.0 };
+                    let lang = lang::current();
                     window.update(PanelMetrics {
                         base: base_fps,
                         generated: generated_fps,
@@ -1249,10 +1274,20 @@ fn run(
                         preset: profile
                             .preset
                             .clone()
-                            .unwrap_or_else(|| "Personnalise".to_string()),
+                            .map(|name| crate::settings::preset_display(&name, lang))
+                            .unwrap_or_else(|| {
+                                tr(
+                                    lang,
+                                    "Personnalise",
+                                    "Custom",
+                                    "Personalizado",
+                                    "Benutzerdefiniert",
+                                )
+                                .to_string()
+                            }),
                         footer: format!(
                             "{} · {}x{} · {} Hz{}",
-                            profile.mode.label(),
+                            profile.mode.label_in(lang),
                             size.0,
                             size.1,
                             hz,

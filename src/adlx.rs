@@ -136,8 +136,12 @@ pub struct AmdMetrics {
 impl AmdMetrics {
     pub fn summary(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
+        let lang = crate::lang::current();
         if let Some(usage) = self.usage {
-            parts.push(format!("charge {usage:.0} %"));
+            parts.push(format!(
+                "{} {usage:.0} %",
+                crate::lang::tr(lang, "charge", "load", "carga", "Last")
+            ));
         }
         if let Some(temp) = self.temperature {
             parts.push(format!("{temp:.0} °C"));
@@ -146,7 +150,10 @@ impl AmdMetrics {
             parts.push(format!("{clock} MHz"));
         }
         if let Some(vram) = self.vram_clock_mhz {
-            parts.push(format!("memoire {vram} MHz"));
+            parts.push(format!(
+                "{} {vram} MHz",
+                crate::lang::tr(lang, "memoire", "memory", "memoria", "Speicher")
+            ));
         }
         parts.join(", ")
     }
