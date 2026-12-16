@@ -21,6 +21,7 @@ FrameScale est une application Windows pour les jeux qui n'ont pas de vrai plein
 - **Profils par jeu** : chaque jeu retrouve ses reglages.
 - **Raccourcis globaux** : le jeu garde la souris et le clavier.
 - **Leger** : environ 100 Mo de memoire, rien a installer a cote du pilote graphique.
+- **Libre et gratuit (GPL-3.0)** : le code est public. Une copie doit rester libre et gratuite aussi.
 
 | Panneau en jeu |
 |---|
@@ -222,6 +223,6 @@ Pas repris, et pourquoi :
 
 ## Licences
 
-Le code de ce depot est sous licence MIT (voir `LICENSE`).
+Le code de ce depot est sous licence GNU GPL v3 (voir `LICENSE`). Tu peux l'utiliser et le partager librement. Une version modifiee que tu distribues doit rester sous la meme licence, avec son code source. Une copie fermee ou payante n'est pas permise. Les versions publiees jusqu'a 0.1.5 etaient sous licence MIT.
 Les fichiers `third_party/raw/ffx_a.h`, `third_party/raw/ffx_fsr1.h` et `third_party/raw/ffx_cas.h` viennent de FidelityFX FSR 1 et FidelityFX CAS (AMD, licence MIT, texte inclus dans les fichiers).
 L'affutage NIS suit l'algorithme NVSharpen de NVIDIA Image Scaling (NVIDIA, licence MIT) : fenetre de luma 5x5, carte de contours et quatre directions. Le code HLSL est ecrit ici, sans copie du fichier du SDK.
