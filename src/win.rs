@@ -338,6 +338,52 @@ pub fn list_windows() -> Vec<WindowRef> {
     list
 }
 
+/// True when window `upper` sits above window `lower` in the z-order.
+pub fn is_above(upper: HWND, lower: HWND) -> bool {
+    let mut current = upper;
+    for _ in 0..4096 {
+        if current == lower {
+            return true;
+        }
+        match unsafe { GetWindow(current, GW_HWNDNEXT) } {
+            Ok(next) if !next.is_invalid() => current = next,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Biggest of the given candidates. Windows smaller than 320x240 (splash
+/// screens, tool windows) are ignored.
+pub fn pick_largest(candidates: impl IntoIterator<Item = (WindowRef, RECT)>) -> Option<WindowRef> {
+    let mut best: Option<(i64, WindowRef)> = None;
+    for (window, rc) in candidates {
+        let width = rc.right - rc.left;
+        let height = rc.bottom - rc.top;
+        if width < 320 || height < 240 {
+            continue;
+        }
+        let area = width as i64 * height as i64;
+        match &best {
+            Some((best_area, _)) if area <= *best_area => {}
+            _ => best = Some((area, window)),
+        }
+    }
+    best.map(|(_, window)| window)
+}
+
+/// Biggest visible top-level window of an executable. Used when the chosen
+/// window was closed or hidden (splash screen, restart, display mode change)
+/// and the game already shows another one.
+pub fn largest_window_of(exe: &str) -> Option<WindowRef> {
+    let candidates: Vec<(WindowRef, RECT)> = list_windows()
+        .into_iter()
+        .filter(|window| window.exe.eq_ignore_ascii_case(exe))
+        .filter_map(|window| window_rect(window.handle.hwnd()).map(|rc| (window, rc)))
+        .collect();
+    pick_largest(candidates)
+}
+
 pub fn monitor_rect(h: WinHandle) -> Option<RECT> {
     let hwnd = h.hwnd();
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };

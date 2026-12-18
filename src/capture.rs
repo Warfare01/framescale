@@ -4,10 +4,12 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
-use windows::core::{factory, Interface};
+use windows::core::{factory, IInspectable, Interface};
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
     GraphicsCaptureSession,
@@ -31,10 +33,58 @@ const RATE_TICKS: i64 = TICKS_PER_SEC / 2;
 /// After this long without a frame, the game is not drawing: the rate is 0.
 const QUIET: Duration = Duration::from_millis(400);
 
+/// Wakes the capture thread as soon as Windows delivers a frame. A short
+/// sleep would wait for the system clock tick (about 15.6 ms on Windows by
+/// default), which caps a fast game near 60 frames a second.
+#[derive(Default)]
+pub struct FrameSignal {
+    ready: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl FrameSignal {
+    pub fn notify(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            *ready = true;
+            self.wake.notify_all();
+        }
+    }
+
+    /// Wait for the next frame or for the timeout, whichever comes first.
+    /// True when woken by a frame.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let Ok(guard) = self.ready.lock() else {
+            return false;
+        };
+        let deadline = Instant::now() + timeout;
+        let mut ready = guard;
+        loop {
+            if *ready {
+                *ready = false;
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            match self.wake.wait_timeout(ready, left) {
+                Ok((guard, result)) => {
+                    ready = guard;
+                    if result.timed_out() && !*ready {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
 pub struct WindowCapture {
     pool: Direct3D11CaptureFramePool,
     _session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
+    signal: Arc<FrameSignal>,
     texture: Option<ID3D11Texture2D>,
     srv: Option<ID3D11ShaderResourceView>,
     size: (u32, u32),
@@ -68,6 +118,21 @@ impl WindowCapture {
             size,
         )
         .map_err(|e| anyhow!("creation du pool de capture impossible : {e}"))?;
+        // Windows tells us when a frame is ready, so the capture thread waits
+        // on this signal instead of polling with a 1 ms sleep. A sleep waits
+        // for the system clock tick, about 15.6 ms, and a fast game would be
+        // held near 60 frames a second.
+        let signal = Arc::new(FrameSignal::default());
+        let handler_signal = signal.clone();
+        let _arrived = pool
+            .FrameArrived(&TypedEventHandler::<
+                Direct3D11CaptureFramePool,
+                IInspectable,
+            >::new(move |_, _| {
+                handler_signal.notify();
+                Ok(())
+            }))
+            .map_err(|e| anyhow!("surveillance des images impossible : {e}"))?;
         let session = pool
             .CreateCaptureSession(&item)
             .map_err(|e| anyhow!("session de capture impossible : {e}"))?;
@@ -89,6 +154,7 @@ impl WindowCapture {
             pool,
             _session: session,
             _item: item,
+            signal,
             texture: None,
             srv: None,
             size: (size.Width as u32, size.Height as u32),
@@ -96,6 +162,11 @@ impl WindowCapture {
             stamps: VecDeque::new(),
             last_at: None,
         })
+    }
+
+    /// Handle that wakes a waiting thread when Windows delivers a frame.
+    pub fn signal(&self) -> Arc<FrameSignal> {
+        self.signal.clone()
     }
 
     pub fn size(&self) -> (u32, u32) {

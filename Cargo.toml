@@ -1,6 +1,6 @@
 [package]
 name = "framescale"
-version = "2.0.4"
+version = "2.0.5"
 edition = "2021"
 description = "Upscale the window of a game and show it borderless fullscreen"
 license = "GPL-3.0-only"
@@ -12,6 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows = { version = "0.58", features = [
     "Foundation",
+    "implement",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",

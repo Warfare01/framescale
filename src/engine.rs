@@ -513,29 +513,49 @@ impl Engine {
             let error = self.status().and_then(|status| status.error);
             let note = self.start_note.take();
             self.stop();
-            let note = note
-                .map(|note| format!(" {note}."))
-                .unwrap_or_default();
-            self.message = match error {
-                Some(err) => format!(
-                    "{}{err}.{note}",
-                    tr(
+            // The chosen window closed (a splash screen, a restart, a change
+            // of display mode). If the game already shows another window, take
+            // it and start again at once; start() then tells how it went.
+            let handled = error.is_some() && self.retry_with_new_window();
+            if !handled {
+                let note = note
+                    .map(|note| format!(" {note}."))
+                    .unwrap_or_default();
+                self.message = match error {
+                    Some(err) => format!(
+                        "{}{err}.{note}",
+                        tr(
+                            self.lang(),
+                            "Mise a l'echelle arretee : ",
+                            "Scaling stopped: ",
+                            "Escalado detenido: ",
+                            "Skalierung gestoppt: ",
+                        )
+                    ),
+                    None => tr(
                         self.lang(),
-                        "Mise a l'echelle arretee : ",
-                        "Scaling stopped: ",
-                        "Escalado detenido: ",
-                        "Skalierung gestoppt: ",
+                        "Mise a l'echelle arretee.",
+                        "Scaling stopped.",
+                        "Escalado detenido.",
+                        "Skalierung gestoppt.",
                     )
-                ),
-                None => tr(
-                    self.lang(),
-                    "Mise a l'echelle arretee.",
-                    "Scaling stopped.",
-                    "Escalado detenido.",
-                    "Skalierung gestoppt.",
-                )
-                .to_string(),
-            };
+                    .to_string(),
+                };
+            }
+        } else if self.overlay.is_some() {
+            // The chosen window is hidden (a splash screen that stays alive, a
+            // minimized window) and the same game shows another window: move
+            // the capture to that window.
+            if let Some(target) = self.target.clone() {
+                if !target.handle.is_valid() || !win::is_shown(target.handle.hwnd()) {
+                    let other = win::largest_window_of(&target.exe)
+                        .is_some_and(|window| window.handle != target.handle);
+                    if other {
+                        self.stop();
+                        self.retry_with_new_window();
+                    }
+                }
+            }
         }
 
         let mut actions = Vec::new();
@@ -776,6 +796,42 @@ impl Engine {
             )
             .to_string()
         };
+    }
+
+    /// When the chosen window is closed or hidden and the same executable
+    /// shows another window (an Unreal splash screen leaving place to the
+    /// game, a restart), take the biggest one and start again. True when a new
+    /// window was tried: the message then says whether the start worked.
+    fn retry_with_new_window(&mut self) -> bool {
+        let Some(target) = self.target.clone() else {
+            return false;
+        };
+        if target.handle.is_valid() && win::is_shown(target.handle.hwnd()) {
+            return false;
+        }
+        let Some(next) = win::largest_window_of(&target.exe) else {
+            return false;
+        };
+        if next.handle == target.handle {
+            return false;
+        }
+        self.target = Some(next.clone());
+        self.start();
+        if self.overlay.is_some() {
+            self.message = format!(
+                "{}{} ({})",
+                tr(
+                    self.lang(),
+                    "Nouvelle fenetre du jeu : ",
+                    "New game window: ",
+                    "Nueva ventana del juego: ",
+                    "Neues Spielfenster: ",
+                ),
+                next.title,
+                next.exe
+            );
+        }
+        true
     }
 
     /// Start by itself when the chosen game comes to the front. The start

@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -277,6 +277,22 @@ impl PairBuffers {
             blend_rtv: blend_rtv.ok_or_else(|| anyhow!("vue de rendu non creee"))?,
             blend_srv,
         })
+    }
+}
+
+/// Put one of our windows at the front of the always-on-top band without
+/// taking the focus.
+fn raise_topmost(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
     }
 }
 
@@ -630,6 +646,13 @@ impl StatsWindow {
         }
     }
 
+    /// Put the panel above `other` when another window got in front of it.
+    fn keep_above(&self, other: HWND) {
+        if self.visible && !win::is_above(self.hwnd, other) {
+            self.keep_on_top();
+        }
+    }
+
     /// Fill the panel: two big numbers, three figures, a graph and a footer.
     fn update(&self, metrics: PanelMetrics) {
         let PanelMetrics {
@@ -812,57 +835,71 @@ struct FeedState {
     error: Option<String>,
 }
 
+/// The shared state and the signal that wakes the drawing loop when a new
+/// frame is ready. A sleep would wait for the Windows clock tick (about
+/// 15.6 ms), which adds delay and jitter to every frame.
+#[derive(Default)]
+struct Feed {
+    state: Mutex<FeedState>,
+    arrived: Condvar,
+}
+
 /// Reads the game frames on its own thread. The drawing loop takes one second
 /// or more per frame on a slow filter, and the game rate must not depend on it.
 struct CaptureFeed {
     halt: Arc<AtomicBool>,
-    state: Arc<Mutex<FeedState>>,
+    shared: Arc<Feed>,
     join: Option<JoinHandle<()>>,
 }
 
 impl CaptureFeed {
     fn start(device: &Device, target: WinHandle) -> Result<Self> {
         let halt = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(Mutex::new(FeedState::default()));
+        let shared = Arc::new(Feed::default());
         let thread_halt = halt.clone();
-        let thread_state = state.clone();
+        let thread_shared = shared.clone();
         let thread_device = device.device.clone();
         let thread_ctx = device.ctx.clone();
         let join = std::thread::Builder::new()
             .name("framescale-capture".into())
             .spawn(move || {
+                let fail = |text: String| {
+                    crate::settings::log(&format!("capture : {text}"));
+                    if let Ok(mut st) = thread_shared.state.lock() {
+                        st.error = Some(text);
+                    }
+                    thread_shared.arrived.notify_all();
+                };
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
                 let mut capture = match WindowCapture::new(&thread_device, target.hwnd()) {
                     Ok(capture) => capture,
                     Err(err) => {
-                        let text = format!("{err:#}");
-                        crate::settings::log(&format!("capture : {text}"));
-                        if let Ok(mut st) = thread_state.lock() {
-                            st.error = Some(text);
-                        }
+                        fail(format!("{err:#}"));
                         return;
                     }
                 };
+                let signal = capture.signal();
                 while !thread_halt.load(Ordering::SeqCst) {
                     match capture.update(&thread_device, &thread_ctx) {
                         Ok(true) => {
-                            if let Ok(mut st) = thread_state.lock() {
+                            if let Ok(mut st) = thread_shared.state.lock() {
                                 st.texture = capture.texture().cloned();
                                 st.size = capture.size();
                                 st.fps = capture.fps();
                                 st.frames += 1;
                                 st.fresh = true;
                             }
+                            thread_shared.arrived.notify_all();
                         }
-                        Ok(false) => std::thread::sleep(Duration::from_millis(1)),
+                        // Wait until Windows delivers a frame, or a short
+                        // timeout so a stop request is seen quickly.
+                        Ok(false) => {
+                            let _ = signal.wait(Duration::from_millis(10));
+                        }
                         Err(err) => {
-                            let text = format!("{err:#}");
-                            crate::settings::log(&format!("capture : {text}"));
-                            if let Ok(mut st) = thread_state.lock() {
-                                st.error = Some(text);
-                            }
+                            fail(format!("{err:#}"));
                             return;
                         }
                     }
@@ -870,14 +907,24 @@ impl CaptureFeed {
             })?;
         Ok(Self {
             halt,
-            state,
+            shared,
             join: Some(join),
         })
     }
 
     /// Game frame rate, measured by the capture thread alone.
     fn fps(&self) -> f32 {
-        self.state.lock().map(|st| st.fps).unwrap_or(0.0)
+        self.shared.state.lock().map(|st| st.fps).unwrap_or(0.0)
+    }
+
+    /// Wait for a new frame, or for the timeout. Wakes as soon as the capture
+    /// thread has a frame, without waiting for a clock tick.
+    fn wait_fresh(&self, timeout: Duration) {
+        if let Ok(st) = self.shared.state.lock() {
+            if !st.fresh {
+                let _ = self.shared.arrived.wait_timeout(st, timeout);
+            }
+        }
     }
 
     /// Copy the waiting frame into `slot`. None when no new frame is ready.
@@ -887,6 +934,7 @@ impl CaptureFeed {
         slot: &mut Option<ReadTarget>,
     ) -> Result<Option<(u32, u32, f32)>> {
         let mut st = self
+            .shared
             .state
             .lock()
             .map_err(|_| anyhow!("etat de capture perdu"))?;
@@ -1031,13 +1079,14 @@ fn run(
         let mut base_samples: VecDeque<f32> = VecDeque::new();
         const MIN_SAMPLES: usize = 40;
         let mut last_report = Instant::now();
-        // The image and the panel go back in front twice a second, even when
-        // the game moves its own window or takes the focus.
+        // True while the picture window is on screen. When the game hides its
+        // window (minimized, changing display mode), the picture hides too and
+        // waits, then comes back with the game: the scaling is not stopped.
+        let mut overlay_visible = true;
+        // When the picture must go back in front, or when the game changed
+        // its own topmost level.
+        let mut force_front = true;
         let mut last_front = Instant::now();
-        // When the game hides its window to quit, no new frame comes. The
-        // overlay stops after this delay instead of freezing the screen.
-        let mut last_frame = Instant::now();
-        const GONE_DELAY: Duration = Duration::from_secs(2);
         // Timestamps of the generated frames, one second deep. The rate of the
         // game itself comes from the capture timestamps, not from this loop.
         let mut gen_times: VecDeque<Instant> = VecDeque::new();
@@ -1059,9 +1108,13 @@ fn run(
                 crate::settings::log("overlay : la fenetre du jeu a ete fermee");
                 return Err(anyhow!("la fenetre cible a ete fermee"));
             }
-            if last_frame.elapsed() > GONE_DELAY && !win::is_shown(target.hwnd()) {
-                crate::settings::log("overlay : le jeu n'est plus affiche, arret");
-                return Err(anyhow!("le jeu n'est plus affiche"));
+            let shown = win::is_shown(target.hwnd());
+            if shown != overlay_visible {
+                overlay_visible = shown;
+                force_front = true;
+                unsafe {
+                    let _ = ShowWindow(hwnd, if shown { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                }
             }
 
             let profile = live.lock().map(|p| p.clone()).unwrap_or_default();
@@ -1085,38 +1138,44 @@ fn run(
                     );
                 }
                 last_topmost = profile.topmost;
+                force_front = true;
             }
 
             if let Some(window) = stats.as_mut() {
-                window.set_visible(profile.show_stats);
+                window.set_visible(overlay_visible && profile.show_stats);
             }
 
-            if last_front.elapsed() >= Duration::from_millis(500) {
-                if profile.topmost {
-                    // Put the picture and the panel back above the game. A
-                    // click in the game raises its topmost window above ours;
-                    // this brings the overlay back without taking the focus.
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            HWND_TOPMOST,
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                        );
-                    }
-                    if profile.show_stats {
-                        if let Some(window) = stats.as_ref() {
-                            window.keep_on_top();
-                        }
+            if overlay_visible
+                && profile.topmost
+                && (force_front || last_front.elapsed() >= Duration::from_millis(100))
+            {
+                // Put the picture and the panel back above the game only when
+                // another window is in front. Raising them on a timer blinks
+                // and costs a redraw each time, and some games lift their own
+                // window on a click or when they take the focus.
+                if !win::is_above(hwnd, target.hwnd()) {
+                    raise_topmost(hwnd);
+                }
+                if profile.show_stats {
+                    if let Some(window) = stats.as_ref() {
+                        window.keep_above(hwnd);
                     }
                 }
                 last_front = Instant::now();
+                force_front = false;
             }
 
-            let fresh = feed.take(&device, &mut frame_slot)?;
+            if !overlay_visible {
+                // The game is minimized or hidden: no picture to draw, and no
+                // frames to wait for. Wake on a new frame or on the timeout.
+                feed.wait_fresh(Duration::from_millis(5));
+            }
+
+            let fresh = if overlay_visible {
+                feed.take(&device, &mut frame_slot)?
+            } else {
+                None
+            };
             if let Some((width, height, _)) = fresh {
                 src_size = (width, height);
             }
@@ -1135,8 +1194,6 @@ fn run(
             }
 
             if fresh.is_some() {
-                last_frame = Instant::now();
-
                 if profile.frame_gen {
                     // Keep a copy of the last frame to build one intermediate frame.
                     if pair.as_ref().map(|p| p.size) != Some(src_size) {
@@ -1233,9 +1290,10 @@ fn run(
                     st.generated = generated_frames;
                     st.doubling = profile.frame_gen && doubling;
                 }
-            } else {
-                // Nothing new from the game yet: give the CPU back.
-                std::thread::sleep(Duration::from_millis(2));
+            } else if overlay_visible {
+                // Nothing new from the game yet: give the CPU back, and wake
+                // as soon as the capture thread has a frame.
+                feed.wait_fresh(Duration::from_millis(2));
             }
 
             if last_report.elapsed() >= Duration::from_millis(250) {

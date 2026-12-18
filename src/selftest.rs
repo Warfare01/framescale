@@ -17,9 +17,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, HMENU, FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, ShowWindow,
-    TranslateMessage, UnregisterClassW, GWL_STYLE, MSG, PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_DESTROY, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    GetWindowRect, HMENU, FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, SetWindowPos,
+    ShowWindow, TranslateMessage, UnregisterClassW, GWL_STYLE, HWND_TOP, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT,
+    WNDCLASSW, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -132,12 +133,14 @@ pub fn run() -> Result<String> {
     let stats_line = crate::overlay::stats_smoke()?;
     let stats_toggle_line = stats_toggle_smoke()?;
     let window_mode_line = window_modes_check()?;
+    let window_pick_line = window_pick_check()?;
+    let z_order_line = z_order_check()?;
     let rates_line = rates_check()?;
     let preset_line = presets_check()?;
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -611,6 +614,13 @@ fn stats_toggle_smoke() -> Result<String> {
         }
     }
 
+    fn overlay_visible() -> bool {
+        match unsafe { FindWindowW(w!("FrameScaleOverlay"), PCWSTR::null()) } {
+            Ok(hwnd) if !hwnd.is_invalid() => unsafe { IsWindowVisible(hwnd).as_bool() },
+            _ => false,
+        }
+    }
+
     let hinstance = unsafe { GetModuleHandleW(None) }?;
     let class_name = w!("FrameScaleStatsToggle");
     let class = WNDCLASSW {
@@ -665,19 +675,21 @@ fn stats_toggle_smoke() -> Result<String> {
         // The numbers must come from the frames that really ran.
         let status = overlay.status();
 
-        // A game that quits hides its window and sends no more frames. The
-        // overlay must stop by itself, or the screen stays frozen.
+        // A game that hides its window (minimized, or changing display mode)
+        // must not stop the scaling: the picture hides and waits, then comes
+        // back when the game shows its window again.
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
-        pump(hwnd, 3200);
-        let still_running = overlay.is_running();
-        overlay.stop();
-        if still_running {
-            return Err(anyhow!(
-                "l'overlay reste allume quand le jeu masque sa fenetre"
-            ));
+        pump(hwnd, 900);
+        let paused = overlay.is_running() && !panel_visible() && !overlay_visible();
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
+        pump(hwnd, 1200);
+        let back_running = overlay.is_running() && overlay_visible() && panel_visible();
+        let status_back = overlay.status();
+        overlay.stop();
         if !shown {
             return Err(anyhow!("le panneau reste cache apres la demande"));
         }
@@ -688,8 +700,20 @@ fn stats_toggle_smoke() -> Result<String> {
                 status.frame_ms
             ));
         }
+        if !paused {
+            return Err(anyhow!(
+                "l'overlay ne se met pas en pause quand le jeu masque sa fenetre"
+            ));
+        }
+        if !back_running || status_back.base_fps <= 0.0 {
+            return Err(anyhow!(
+                "l'overlay ne reprend pas quand le jeu revient (jeu {:.1} i/s, visible {})",
+                status_back.base_fps,
+                overlay_visible()
+            ));
+        }
         Ok(format!(
-            "compteurs : panneau cache, puis affiche ; {:.0} i/s mesurees, {:.1} ms par image ; arret quand le jeu se ferme",
+            "compteurs : panneau cache, puis affiche ; {:.0} i/s mesurees, {:.1} ms par image ; pause quand le jeu se cache, reprise quand il revient",
             status.base_fps, status.frame_ms
         ))
     })();
@@ -808,6 +832,147 @@ fn window_modes_check() -> Result<String> {
     }
     result?;
     Ok("modes de fenetre : plein ecran sans bordure puis mode fenetre, retour a l'origine : ok".to_string())
+}
+
+/// When the game shows several windows (a splash screen, the game itself),
+/// the picker keeps the biggest one and ignores small tool windows.
+fn window_pick_check() -> Result<String> {
+    let make = |title: &str, h: isize| crate::win::WindowRef {
+        handle: crate::win::WinHandle(h),
+        title: title.to_string(),
+        exe: "game.exe".to_string(),
+    };
+    let rect = |w: i32, h: i32| windows::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let picked = crate::win::pick_largest([
+        (make("ecran de demarrage", 1), rect(640, 360)),
+        (make("jeu", 2), rect(1920, 1080)),
+        (make("outil", 3), rect(200, 120)),
+    ]);
+    match picked {
+        Some(window) if window.handle == crate::win::WinHandle(2) => {}
+        Some(window) => {
+            return Err(anyhow!(
+                "la plus grande fenetre n'est pas gardee ({})",
+                window.title
+            ))
+        }
+        None => return Err(anyhow!("aucune fenetre gardee parmi les candidates")),
+    }
+    let small = crate::win::pick_largest([
+        (make("outil 1", 4), rect(200, 120)),
+        (make("outil 2", 5), rect(160, 90)),
+    ]);
+    if small.is_some() {
+        return Err(anyhow!("une petite fenetre est prise pour le jeu"));
+    }
+    Ok("choix de fenetre : la plus grande fenetre du jeu est gardee : ok".to_string())
+}
+
+/// Dispatch pending messages for a short time.
+fn pump_messages(millis: u64) {
+    let end = Instant::now() + Duration::from_millis(millis);
+    let mut msg = MSG::default();
+    loop {
+        unsafe {
+            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The z-order check tells which of two windows is in front: the overlay uses
+/// it to come back above a game that lifts its own window.
+fn z_order_check() -> Result<String> {
+    unsafe extern "system" fn order_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None) }?;
+    let class_name = w!("FrameScaleZOrderTest");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(order_proc),
+        hInstance: HINSTANCE(hinstance.0),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let make = |title: &str, x: i32| -> Result<HWND> {
+        let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+                class_name,
+                PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                x,
+                80,
+                320,
+                200,
+                HWND::default(),
+                HMENU::default(),
+                HINSTANCE(hinstance.0),
+                None,
+            )
+        }
+        .map_err(|e| anyhow!("fenetre de test impossible : {e}"))?;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(hwnd)
+    };
+
+    let result = (|| -> Result<()> {
+        let lower = make("FrameScale z-order bas", 60)?;
+        let upper = make("FrameScale z-order haut", 120)?;
+        pump_messages(100);
+        let ordered = crate::win::is_above(upper, lower) && !crate::win::is_above(lower, upper);
+        unsafe {
+            let _ = SetWindowPos(
+                lower,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        pump_messages(60);
+        let flipped = crate::win::is_above(lower, upper) && !crate::win::is_above(upper, lower);
+        unsafe {
+            let _ = DestroyWindow(upper);
+            let _ = DestroyWindow(lower);
+        }
+        if !ordered {
+            return Err(anyhow!("l'ordre des fenetres n'est pas lu correctement"));
+        }
+        if !flipped {
+            return Err(anyhow!("la fenetre remontee n'est pas vue au-dessus"));
+        }
+        Ok(())
+    })();
+
+    unsafe {
+        let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
+    }
+    result?;
+    Ok("ordre des fenetres : detection de la fenetre au-dessus : ok".to_string())
 }
 
 /// The frame rate is built from real frame gaps, never from the refresh rate.
