@@ -19,6 +19,11 @@ pub struct Engine {
     hotkeys: Option<HotkeyListener>,
     hotkey_rx: Option<Receiver<HotkeyAction>>,
     bound_hotkeys: Option<HotkeySet>,
+    /// True when the chosen game has not been started by auto-start yet.
+    auto_start_armed: bool,
+    /// Note from the last start (for example a refused borderless mode), kept
+    /// to show it with a later capture error.
+    start_note: Option<String>,
 }
 
 impl Engine {
@@ -42,6 +47,8 @@ impl Engine {
             hotkeys: None,
             hotkey_rx: None,
             bound_hotkeys: None,
+            auto_start_armed: true,
+            start_note: None,
         }
     }
 
@@ -87,6 +94,7 @@ impl Engine {
             settings::log(&format!("derniere fenetre non enregistree : {err:#}"));
         }
         self.target = Some(window);
+        self.auto_start_armed = true;
         self.rebind_hotkeys();
     }
 
@@ -117,33 +125,41 @@ impl Engine {
             return;
         }
 
+        let mut borderless_note: Option<String> = None;
         if self.profile.borderless {
-            match win::enable_borderless(target.handle, self.profile.topmost) {
+            // Start from the game's own window state, even if FrameScale put
+            // it in a window before.
+            if let Some((handle, saved)) = self.saved_window.take() {
+                if handle.is_valid() {
+                    let _ = win::restore_window(handle, saved);
+                }
+            }
+            // The game window stays in the normal z-order: the overlay is the
+            // one kept on top, so the game cannot cover it by taking focus.
+            match win::enable_borderless(target.handle, false) {
                 Ok(saved) => {
                     self.saved_window = Some((target.handle, saved));
                     std::thread::sleep(Duration::from_millis(150));
                 }
                 Err(err) => {
-                    self.message = format!(
-                        "{}{err}",
-                        tr(
-                            self.lang(),
-                            "Plein ecran sans bordure impossible : ",
-                            "Borderless fullscreen not possible: ",
-                            "Pantalla completa sin bordes imposible: ",
-                            "Randloser Vollbild nicht moeglich: ",
-                        )
-                    );
-                    return;
+                    // Some games keep their own window mode. Scaling the window
+                    // as it is still works, so go on with a warning.
+                    borderless_note = Some(err.to_string());
+                    self.profile.borderless = false;
                 }
             }
         }
 
+        self.start_note = borderless_note.clone();
         match Overlay::start(target.handle, self.profile.clone()) {
             Ok(overlay) => {
                 self.overlay = Some(overlay);
+                self.auto_start_armed = false;
+                let note = borderless_note
+                    .map(|note| format!(" {note}."))
+                    .unwrap_or_default();
                 self.message = format!(
-                    "{}{} — {}",
+                    "{}{} — {}.{note}",
                     tr(
                         self.lang(),
                         "Capture de ",
@@ -167,19 +183,20 @@ impl Engine {
                     )
                 );
                 if let Some((handle, saved)) = self.saved_window.take() {
-                    let _ = win::restore_window(handle, saved, self.profile.topmost);
+                    let _ = win::restore_window(handle, saved);
                 }
             }
         }
     }
 
     pub fn stop(&mut self) {
+        self.start_note = None;
         if let Some(mut overlay) = self.overlay.take() {
             overlay.stop();
         }
         if let Some((handle, saved)) = self.saved_window.take() {
             if handle.is_valid() {
-                let _ = win::restore_window(handle, saved, self.profile.topmost);
+                let _ = win::restore_window(handle, saved);
             }
         }
     }
@@ -203,7 +220,7 @@ impl Engine {
     pub fn toggle_borderless(&mut self) {
         if let Some((handle, saved)) = self.saved_window.take() {
             if handle.is_valid() {
-                match win::restore_window(handle, saved, self.profile.topmost) {
+                match win::restore_window(handle, saved) {
                     Ok(()) => {
                         self.message = tr(
                             self.lang(),
@@ -245,7 +262,7 @@ impl Engine {
                 return;
             }
         };
-        match win::enable_borderless(target.handle, self.profile.topmost) {
+        match win::enable_borderless(target.handle, false) {
             Ok(saved) => {
                 self.saved_window = Some((target.handle, saved));
                 self.profile.borderless = true;
@@ -267,6 +284,90 @@ impl Engine {
                         "Borderless fullscreen not possible: ",
                         "Pantalla completa sin bordes imposible: ",
                         "Randloser Vollbild nicht moeglich: ",
+                    )
+                )
+            }
+        }
+    }
+
+    /// Put the game window in a normal window, or put it back as it was.
+    /// Some games lock their display mode in fullscreen: this gives them a
+    /// window that FrameScale can capture and upscale.
+    pub fn toggle_windowed(&mut self) {
+        let mut make_window = true;
+        if let Some((handle, saved)) = self.saved_window.take() {
+            // The window was changed by FrameScale. Put it back first, so a
+            // new change always starts from the game's own window state.
+            if handle.is_valid() {
+                if let Err(err) = win::restore_window(handle, saved) {
+                    self.saved_window = Some((handle, saved));
+                    self.message = format!(
+                        "{}{err}",
+                        tr(
+                            self.lang(),
+                            "Retour en arriere impossible : ",
+                            "Put back not possible: ",
+                            "Restauracion imposible: ",
+                            "Zuruecksetzen nicht moeglich: ",
+                        )
+                    );
+                    return;
+                }
+            }
+            if !self.profile.borderless {
+                // It was already a window made by FrameScale: this click puts
+                // it back the way it was.
+                make_window = false;
+                self.message = tr(
+                    self.lang(),
+                    "Fenetre du jeu remise comme avant.",
+                    "Game window put back as it was.",
+                    "Ventana del juego restaurada como antes.",
+                    "Spielfenster wieder wie vorher.",
+                )
+                .to_string();
+            }
+            self.profile.borderless = false;
+        }
+        if !make_window {
+            return;
+        }
+        let target = match &self.target {
+            Some(target) => target.clone(),
+            None => {
+                self.message = tr(
+                    self.lang(),
+                    "Aucune fenetre choisie.",
+                    "No window chosen.",
+                    "Ninguna ventana elegida.",
+                    "Kein Fenster gewaehlt.",
+                )
+                .to_string();
+                return;
+            }
+        };
+        match win::make_windowed(target.handle) {
+            Ok(saved) => {
+                self.saved_window = Some((target.handle, saved));
+                self.profile.borderless = false;
+                self.message = tr(
+                    self.lang(),
+                    "Fenetre du jeu mise en mode fenetre. Choisis un prereglage puis Demarrer.",
+                    "Game window put in windowed mode. Choose a preset then Start.",
+                    "Ventana del juego en modo ventana. Elige un ajuste y pulsa Iniciar.",
+                    "Spielfenster in den Fenstermodus gesetzt. Waehle eine Voreinstellung und starte.",
+                )
+                .to_string();
+            }
+            Err(err) => {
+                self.message = format!(
+                    "{}{err}",
+                    tr(
+                        self.lang(),
+                        "Mode fenetre impossible : ",
+                        "Windowed mode not possible: ",
+                        "Modo ventana imposible: ",
+                        "Fenstermodus nicht moeglich: ",
                     )
                 )
             }
@@ -410,10 +511,14 @@ impl Engine {
         // Take the news here, so the picture and the panel leave for good.
         if self.overlay.is_some() && !self.is_running() {
             let error = self.status().and_then(|status| status.error);
+            let note = self.start_note.take();
             self.stop();
+            let note = note
+                .map(|note| format!(" {note}."))
+                .unwrap_or_default();
             self.message = match error {
                 Some(err) => format!(
-                    "{}{err}",
+                    "{}{err}.{note}",
                     tr(
                         self.lang(),
                         "Mise a l'echelle arretee : ",
@@ -673,9 +778,15 @@ impl Engine {
         };
     }
 
-    /// Start by itself when the chosen game comes to the front.
+    /// Start by itself when the chosen game comes to the front. The start
+    /// happens once per visit to the front: after a manual stop, the game
+    /// stays stopped until it goes to the back and comes back.
     pub fn poll_auto_start(&mut self) {
-        if !self.settings.auto_start || self.overlay.is_some() {
+        if !self.settings.auto_start {
+            self.auto_start_armed = true;
+            return;
+        }
+        if self.overlay.is_some() {
             return;
         }
         let target = match &self.target {
@@ -685,10 +796,16 @@ impl Engine {
         if !target.handle.is_valid() {
             return;
         }
-        if let Some(exe) = win::foreground_exe() {
-            if exe.eq_ignore_ascii_case(&target.exe) {
-                self.start();
-            }
+        let Some(exe) = win::foreground_exe() else {
+            return;
+        };
+        if !exe.eq_ignore_ascii_case(&target.exe) {
+            self.auto_start_armed = true;
+            return;
+        }
+        if self.auto_start_armed {
+            self.auto_start_armed = false;
+            self.start();
         }
     }
 

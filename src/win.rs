@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use anyhow::{anyhow, Result};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, RECT, WPARAM,
+    BOOL, CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
+    MAX_PATH, POINT, RECT, SetLastError, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
@@ -543,19 +544,93 @@ pub struct SavedWindowState {
     pub style: isize,
     pub ex_style: isize,
     pub rect: RECT,
+    pub maximized: bool,
+    pub minimized: bool,
+}
+
+/// Apply a window style and rectangle, then check the result. Some games put
+/// their own border or size back when they receive the resize, so the change
+/// is tried a few times. Returns false when the game refused it.
+#[allow(clippy::too_many_arguments)]
+fn apply_window_style(
+    hwnd: HWND,
+    style: isize,
+    ex_style: isize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    topmost: bool,
+    check: impl Fn(HWND) -> bool,
+) -> Result<bool> {
+    for attempt in 0..4 {
+        unsafe {
+            SetLastError(WIN32_ERROR(0));
+            let previous = SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            if previous == 0 && GetLastError() == ERROR_ACCESS_DENIED {
+                return Err(anyhow!(
+                    "le jeu tourne avec plus de droits que FrameScale : lance FrameScale en administrateur"
+                ));
+            }
+            SetLastError(WIN32_ERROR(0));
+            let previous = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+            if previous == 0 && GetLastError() == ERROR_ACCESS_DENIED {
+                return Err(anyhow!(
+                    "le jeu tourne avec plus de droits que FrameScale : lance FrameScale en administrateur"
+                ));
+            }
+            let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+            SetWindowPos(
+                hwnd,
+                after,
+                x,
+                y,
+                width,
+                height,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .map_err(|e| anyhow!("SetWindowPos a echoue : {e}"))?;
+        }
+        if check(hwnd) {
+            return Ok(true);
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    }
+    Ok(false)
 }
 
 /// Turn a window into a borderless popup that covers its monitor.
 pub fn enable_borderless(h: WinHandle, topmost: bool) -> Result<SavedWindowState> {
     let hwnd = h.hwnd();
     let monitor = monitor_rect(h).ok_or_else(|| anyhow!("moniteur de la fenetre introuvable"))?;
+    let minimized = unsafe { IsIconic(hwnd).as_bool() };
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+    if minimized {
+        // A minimized window keeps the small off-screen rectangle; put it
+        // back on screen before reading its real place.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+    }
     let rect = window_rect(hwnd).ok_or_else(|| anyhow!("rect de la fenetre introuvable"))?;
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
     if style == 0 {
-        return Err(anyhow!(
-            "impossible de lire le style de la fenetre (droits insuffisants ?)"
-        ));
+        let err = unsafe { GetLastError() };
+        if err == ERROR_ACCESS_DENIED {
+            return Err(anyhow!(
+                "le jeu tourne avec plus de droits que FrameScale : lance FrameScale en administrateur"
+            ));
+        }
+        return Err(anyhow!("impossible de lire le style de la fenetre"));
+    }
+    if maximized {
+        // A maximized window keeps its maximize flag and ignores a new size.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
     }
 
     let remove = WS_CAPTION.0 as isize
@@ -564,34 +639,150 @@ pub fn enable_borderless(h: WinHandle, topmost: bool) -> Result<SavedWindowState
         | WS_MAXIMIZEBOX.0 as isize
         | WS_SYSMENU.0 as isize
         | WS_BORDER.0 as isize
-        | WS_DLGFRAME.0 as isize;
+        | WS_DLGFRAME.0 as isize
+        | WS_MAXIMIZE.0 as isize;
     let new_style = (style & !remove) | WS_POPUP.0 as isize | WS_VISIBLE.0 as isize;
-
-    unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, new_style) };
-    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            after,
-            monitor.left,
-            monitor.top,
-            monitor.right - monitor.left,
-            monitor.bottom - monitor.top,
-            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        )
-    }
-    .map_err(|e| anyhow!("SetWindowPos a echoue : {e}"))?;
-
-    Ok(SavedWindowState {
+    let remove_ex = WS_EX_CLIENTEDGE.0 as isize
+        | WS_EX_DLGMODALFRAME.0 as isize
+        | WS_EX_WINDOWEDGE.0 as isize
+        | WS_EX_STATICEDGE.0 as isize;
+    let new_ex_style = (ex_style & !remove_ex)
+        | if topmost {
+            WS_EX_TOPMOST.0 as isize
+        } else {
+            0
+        };
+    let width = monitor.right - monitor.left;
+    let height = monitor.bottom - monitor.top;
+    let saved = SavedWindowState {
         style,
         ex_style,
         rect,
-    })
+        maximized,
+        minimized,
+    };
+    let covers = |hwnd: HWND| -> bool {
+        let Some(rc) = window_rect(hwnd) else {
+            return false;
+        };
+        let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        let popup = (st & WS_POPUP.0 as isize) != 0;
+        let no_caption = (st & WS_CAPTION.0 as isize) == 0;
+        popup
+            && no_caption
+            && rc.left <= monitor.left
+            && rc.top <= monitor.top
+            && rc.right >= monitor.right
+            && rc.bottom >= monitor.bottom
+    };
+
+    let applied = apply_window_style(
+        hwnd,
+        new_style,
+        new_ex_style,
+        monitor.left,
+        monitor.top,
+        width,
+        height,
+        topmost,
+        covers,
+    )?;
+    if !applied {
+        // Put the window back the way it was: the game keeps its own mode.
+        let _ = restore_window(h, saved);
+        return Err(anyhow!(
+            "le jeu garde sa propre fenetre : mets-le en mode fenetre, ou utilise le bouton Mettre le jeu en fenetre"
+        ));
+    }
+    Ok(saved)
 }
 
-pub fn restore_window(h: WinHandle, saved: SavedWindowState, topmost: bool) -> Result<()> {
+/// Put a window in a normal bordered window, smaller than its monitor, so it
+/// can be captured and upscaled. Some games lock their display mode; this
+/// gives them a window without going through their options.
+pub fn make_windowed(h: WinHandle) -> Result<SavedWindowState> {
     let hwnd = h.hwnd();
-    let after = if topmost { HWND_TOPMOST } else { HWND_TOP };
+    let monitor = monitor_rect(h).ok_or_else(|| anyhow!("moniteur de la fenetre introuvable"))?;
+    let minimized = unsafe { IsIconic(hwnd).as_bool() };
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+    if minimized {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+    }
+    let rect = window_rect(hwnd).ok_or_else(|| anyhow!("rect de la fenetre introuvable"))?;
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if style == 0 {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_ACCESS_DENIED {
+            return Err(anyhow!(
+                "le jeu tourne avec plus de droits que FrameScale : lance FrameScale en administrateur"
+            ));
+        }
+        return Err(anyhow!("impossible de lire le style de la fenetre"));
+    }
+    let saved = SavedWindowState {
+        style,
+        ex_style,
+        rect,
+        maximized,
+        minimized,
+    };
+
+    let monitor_w = (monitor.right - monitor.left).max(320);
+    let monitor_h = (monitor.bottom - monitor.top).max(240);
+    // A 16:9 window that leaves the desktop visible around it.
+    let max_width = (monitor_w - 80).max(320);
+    let width = (monitor_w * 3 / 4).clamp(320, 1280).min(max_width);
+    let height = ((width * 9 / 16).min(monitor_h * 3 / 4))
+        .min((monitor_h - 80).max(240))
+        .max(240);
+    let x = monitor.left + (monitor_w - width) / 2;
+    let y = monitor.top + (monitor_h - height) / 2;
+
+    let remove = WS_POPUP.0 as isize | WS_MAXIMIZE.0 as isize | WS_MINIMIZE.0 as isize;
+    let new_style = (style & !remove) | WS_OVERLAPPEDWINDOW.0 as isize | WS_VISIBLE.0 as isize;
+    let new_ex_style = ex_style & !(WS_EX_TOPMOST.0 as isize);
+    let is_windowed = |hwnd: HWND| -> bool {
+        let Some(rc) = window_rect(hwnd) else {
+            return false;
+        };
+        let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        let framed = (st & WS_CAPTION.0 as isize) == WS_CAPTION.0 as isize
+            && (st & WS_THICKFRAME.0 as isize) != 0;
+        let smaller = (rc.right - rc.left) < monitor_w || (rc.bottom - rc.top) < monitor_h;
+        framed && smaller
+    };
+
+    let applied = apply_window_style(
+        hwnd,
+        new_style,
+        new_ex_style,
+        x,
+        y,
+        width,
+        height,
+        false,
+        is_windowed,
+    )?;
+    if !applied {
+        let _ = restore_window(h, saved);
+        return Err(anyhow!(
+            "le jeu garde son plein ecran : desactive la generation d'images du jeu (DLSS/FSR) puis choisis le mode fenetre dans ses options"
+        ));
+    }
+    Ok(saved)
+}
+
+pub fn restore_window(h: WinHandle, saved: SavedWindowState) -> Result<()> {
+    let hwnd = h.hwnd();
+    let was_topmost = (saved.ex_style & WS_EX_TOPMOST.0 as isize) != 0;
+    let after = if was_topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
     unsafe {
         SetWindowLongPtrW(hwnd, GWL_STYLE, saved.style);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, saved.ex_style);
@@ -604,8 +795,14 @@ pub fn restore_window(h: WinHandle, saved: SavedWindowState, topmost: bool) -> R
             saved.rect.bottom - saved.rect.top,
             SWP_FRAMECHANGED | SWP_NOACTIVATE,
         )
+        .map_err(|e| anyhow!("retour au style d'origine impossible : {e}"))?;
+        if saved.minimized {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        } else if saved.maximized {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
     }
-    .map_err(|e| anyhow!("retour au style d'origine impossible : {e}"))
+    Ok(())
 }
 
 /// True when the window is on screen: not hidden, not minimized, not empty.

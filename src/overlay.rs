@@ -595,10 +595,6 @@ impl StatsWindow {
             }
         }
 
-        // Rounded corners, like the cards of the main window. The system owns
-        // the region after this call.
-
-
         Ok(Self {
             hwnd,
             visible: false,
@@ -699,6 +695,13 @@ impl StatsWindow {
     }
 }
 
+impl Drop for StatsWindow {
+    fn drop(&mut self) {
+        // The panel must leave even when the overlay stops on an error.
+        self.destroy();
+    }
+}
+
 /// Create, show and destroy the counter window, to check it without a game.
 pub fn stats_smoke() -> Result<String> {
     let monitor = win::monitor_rect_at(0)
@@ -745,7 +748,7 @@ pub fn stats_smoke() -> Result<String> {
             }
         }
     }
-    window.destroy();
+    drop(window);
     match found {
         Ok(hwnd) if !hwnd.is_invalid() => {
             if bar != COLORREF(PANEL_MINT) || paper != COLORREF(PANEL_BG) {
@@ -1011,7 +1014,7 @@ fn run(
         )?;
         // The game frames are read on their own thread: a slow filter must not
         // change the game rate.
-        let mut feed = CaptureFeed::start(&device, target)?;
+        let feed = CaptureFeed::start(&device, target)?;
         let mut frame_slot: Option<ReadTarget> = None;
         let mut src_size = (0u32, 0u32);
         let mut stats = match StatsWindow::create(monitor) {
@@ -1028,11 +1031,9 @@ fn run(
         let mut base_samples: VecDeque<f32> = VecDeque::new();
         const MIN_SAMPLES: usize = 40;
         let mut last_report = Instant::now();
-        // The image and the panel go back in front every second, even when the
-        // game moves its own window.
+        // The image and the panel go back in front twice a second, even when
+        // the game moves its own window or takes the focus.
         let mut last_front = Instant::now();
-        // One picture per refresh at most, so the loop keeps reading the game.
-        let mut next_present = Instant::now();
         // When the game hides its window to quit, no new frame comes. The
         // overlay stops after this delay instead of freezing the screen.
         let mut last_frame = Instant::now();
@@ -1065,7 +1066,8 @@ fn run(
 
             let profile = live.lock().map(|p| p.clone()).unwrap_or_default();
             if profile.topmost != last_topmost {
-                win::set_topmost(target, profile.topmost);
+                // Only the overlay changes level: the game window keeps its
+                // own place in the z-order.
                 let after = if profile.topmost {
                     HWND_TOPMOST
                 } else {
@@ -1089,9 +1091,27 @@ fn run(
                 window.set_visible(profile.show_stats);
             }
 
-            if last_front.elapsed() >= Duration::from_secs(1) {
+            if last_front.elapsed() >= Duration::from_millis(500) {
                 if profile.topmost {
-                    win::set_topmost(WinHandle(hwnd.0 as isize), true);
+                    // Put the picture and the panel back above the game. A
+                    // click in the game raises its topmost window above ours;
+                    // this brings the overlay back without taking the focus.
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                    if profile.show_stats {
+                        if let Some(window) = stats.as_ref() {
+                            window.keep_on_top();
+                        }
+                    }
                 }
                 last_front = Instant::now();
             }
@@ -1114,12 +1134,8 @@ fn run(
                 }
             }
 
-            if fresh.is_some() && Instant::now() >= next_present {
+            if fresh.is_some() {
                 last_frame = Instant::now();
-                // Wait for the screen only when the game stays under it. Above
-                // that, the wait would stop the capture and hide the real rate.
-                let wait = profile.vsync && doubling;
-                let mut shown = false;
 
                 if profile.frame_gen {
                     // Keep a copy of the last frame to build one intermediate frame.
@@ -1150,12 +1166,15 @@ fn run(
                             profile: &profile,
                         };
                         scaler.draw(&device.device, &device.ctx, request)?;
-                        if presenter.present(profile.vsync, wait)? {
-                            generated_frames += 1;
-                            total_frames += 1;
-                            shown = true;
-                            gen_times.push_back(Instant::now());
-                            trim(&mut gen_times, RATE_WINDOW);
+                        presenter.present(profile.vsync)?;
+                        generated_frames += 1;
+                        total_frames += 1;
+                        gen_times.push_back(Instant::now());
+                        trim(&mut gen_times, RATE_WINDOW);
+                        if !profile.vsync {
+                            // Without sync, leave the screen time to show the
+                            // generated frame before the real one replaces it.
+                            std::thread::sleep(refresh / 2);
                         }
                     }
 
@@ -1171,10 +1190,8 @@ fn run(
                         profile: &profile,
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
-                    if presenter.present(profile.vsync, wait)? {
-                        total_frames += 1;
-                        shown = true;
-                    }
+                    presenter.present(profile.vsync)?;
+                    total_frames += 1;
 
                     // The copy is only useful for the next generated frame.
                     if doubling {
@@ -1205,20 +1222,9 @@ fn run(
                         profile: &profile,
                     };
                     scaler.draw(&device.device, &device.ctx, request)?;
-                    if presenter.present(profile.vsync, wait)? {
-                        total_frames += 1;
-                        shown = true;
-                    }
+                    presenter.present(profile.vsync)?;
+                    total_frames += 1;
                 }
-
-                // One refresh between two pictures. When the screen took none,
-                // come back sooner: the next frame should not wait a full one.
-                next_present = Instant::now()
-                    + if shown {
-                        refresh
-                    } else {
-                        refresh / 3
-                    };
 
                 if let Ok(mut st) = status.lock() {
                     st.src_size = src_size;
@@ -1228,9 +1234,8 @@ fn run(
                     st.doubling = profile.frame_gen && doubling;
                 }
             } else {
-                // Nothing to show yet: give the CPU back, but keep reading the
-                // capture so no game frame is lost.
-                std::thread::sleep(Duration::from_millis(if fresh.is_some() { 1 } else { 2 }));
+                // Nothing new from the game yet: give the CPU back.
+                std::thread::sleep(Duration::from_millis(2));
             }
 
             if last_report.elapsed() >= Duration::from_millis(250) {
@@ -1297,10 +1302,6 @@ fn run(
                 }
                 last_report = Instant::now();
             }
-        }
-        feed.stop();
-        if let Some(window) = &stats {
-            window.destroy();
         }
         Ok(())
     })();

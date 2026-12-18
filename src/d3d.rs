@@ -191,6 +191,11 @@ impl Device {
         if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
             let _ = unsafe { multithread.SetMultithreadProtected(true) };
         }
+        // A flip-model swap chain can queue up to three frames. One is enough
+        // here: the picture reaches the screen one refresh sooner.
+        if let Ok(dxgi) = device.cast::<IDXGIDevice1>() {
+            let _ = unsafe { dxgi.SetMaximumFrameLatency(1) };
+        }
         Ok(Self { device, ctx })
     }
 }
@@ -756,24 +761,20 @@ impl Presenter {
         })
     }
 
-    /// Show the back buffer. `wait` asks the vertical sync to hold the call
-    /// until the next refresh; without it the call returns at once and says
-    /// false when the screen is not ready. A frame that the screen refused is
-    /// not counted: the loop must keep reading the game meanwhile.
-    pub fn present(&self, vsync: bool, wait: bool) -> Result<bool> {
-        let mut flags = if !vsync && self.allow_tearing {
-            DXGI_PRESENT_ALLOW_TEARING
+    /// Show the back buffer. With `vsync`, the call waits for the screen
+    /// refresh: the loop is paced by the screen itself, with no dropped frame.
+    /// Without it, the picture is shown at once, with tearing when allowed.
+    pub fn present(&self, vsync: bool) -> Result<()> {
+        let (interval, flags) = if vsync {
+            (1, DXGI_PRESENT(0))
+        } else if self.allow_tearing {
+            (0, DXGI_PRESENT_ALLOW_TEARING)
         } else {
-            DXGI_PRESENT(0)
+            (0, DXGI_PRESENT(0))
         };
-        if vsync && !wait {
-            flags |= DXGI_PRESENT_DO_NOT_WAIT;
-        }
-        let hr = unsafe { self.swap.Present(if vsync { 1 } else { 0 }, flags) };
+        let hr = unsafe { self.swap.Present(interval, flags) };
         if hr.is_ok() {
-            Ok(true)
-        } else if hr == DXGI_ERROR_WAS_STILL_DRAWING {
-            Ok(false)
+            Ok(())
         } else {
             Err(anyhow!("Present a echoue : code {:#x}", hr.0))
         }

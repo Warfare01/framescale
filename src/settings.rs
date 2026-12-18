@@ -738,7 +738,14 @@ pub fn save(settings: &Settings) -> Result<()> {
     std::fs::create_dir_all(&dir).with_context(|| format!("creation de {}", dir.display()))?;
     let path = settings_file();
     let text = serde_json::to_string_pretty(settings)?;
-    std::fs::write(&path, text).with_context(|| format!("ecriture de {}", path.display()))?;
+    // Write a copy first, then replace it: a crash during the write must not
+    // leave a cut profiles.json behind.
+    let temp = dir.join("profiles.json.tmp");
+    std::fs::write(&temp, text).with_context(|| format!("ecriture de {}", temp.display()))?;
+    if let Err(err) = std::fs::rename(&temp, &path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err).with_context(|| format!("remplacement de {}", path.display()));
+    }
     Ok(())
 }
 

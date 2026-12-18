@@ -16,10 +16,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, HMENU,
-    FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, ShowWindow, TranslateMessage,
-    UnregisterClassW, MSG, PM_REMOVE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, HMENU, FindWindowW, IsWindowVisible, PeekMessageW, RegisterClassW, ShowWindow,
+    TranslateMessage, UnregisterClassW, GWL_STYLE, MSG, PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WM_DESTROY, WM_PAINT, WNDCLASSW, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -131,12 +131,13 @@ pub fn run() -> Result<String> {
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
     let stats_toggle_line = stats_toggle_smoke()?;
+    let window_mode_line = window_modes_check()?;
     let rates_line = rates_check()?;
     let preset_line = presets_check()?;
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -698,6 +699,115 @@ fn stats_toggle_smoke() -> Result<String> {
         let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
     }
     result
+}
+
+/// Borderless fullscreen and forced windowed mode on a real window: the style
+/// and size must change, and the original state must come back on restore.
+fn window_modes_check() -> Result<String> {
+    unsafe extern "system" fn mode_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    let hinstance = unsafe { GetModuleHandleW(None) }?;
+    let class_name = w!("FrameScaleWindowModeTest");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(mode_proc),
+        hInstance: HINSTANCE(hinstance.0),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            class_name,
+            w!("FrameScale window mode test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            80,
+            80,
+            640,
+            400,
+            HWND::default(),
+            HMENU::default(),
+            HINSTANCE(hinstance.0),
+            None,
+        )
+    }
+    .map_err(|e| anyhow!("fenetre de test impossible : {e}"))?;
+    let handle = crate::win::WinHandle(hwnd.0 as isize);
+    let rect_of = |hwnd: HWND| -> windows::Win32::Foundation::RECT {
+        let mut rc = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut rc);
+        }
+        rc
+    };
+    let style_of = |hwnd: HWND| unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let before = rect_of(hwnd);
+    let before_style = style_of(hwnd);
+
+    let result = (|| -> Result<()> {
+        let monitor = crate::win::monitor_rect(handle)
+            .ok_or_else(|| anyhow!("moniteur de la fenetre de test introuvable"))?;
+        let saved = crate::win::enable_borderless(handle, false)?;
+        let rc = rect_of(hwnd);
+        let style = style_of(hwnd);
+        if (style & WS_POPUP.0 as isize) == 0 || (style & WS_CAPTION.0 as isize) != 0 {
+            return Err(anyhow!("le mode sans bordure n'a pas retire la barre de titre"));
+        }
+        if rc.left > monitor.left
+            || rc.top > monitor.top
+            || rc.right < monitor.right
+            || rc.bottom < monitor.bottom
+        {
+            return Err(anyhow!("le mode sans bordure ne couvre pas l'ecran"));
+        }
+        crate::win::restore_window(handle, saved)?;
+        let rc = rect_of(hwnd);
+        if rc.left != before.left
+            || rc.top != before.top
+            || rc.right != before.right
+            || rc.bottom != before.bottom
+        {
+            return Err(anyhow!("le mode sans bordure ne rend pas la taille d'origine"));
+        }
+
+        let saved = crate::win::make_windowed(handle)?;
+        let rc = rect_of(hwnd);
+        let style = style_of(hwnd);
+        if (style & WS_CAPTION.0 as isize) != WS_CAPTION.0 as isize {
+            return Err(anyhow!("le mode fenetre n'a pas mis de barre de titre"));
+        }
+        if (rc.right - rc.left) >= (monitor.right - monitor.left)
+            && (rc.bottom - rc.top) >= (monitor.bottom - monitor.top)
+        {
+            return Err(anyhow!("le mode fenetre garde la taille de l'ecran"));
+        }
+        crate::win::restore_window(handle, saved)?;
+        let rc = rect_of(hwnd);
+        let style = style_of(hwnd);
+        if rc.left != before.left
+            || rc.top != before.top
+            || rc.right != before.right
+            || rc.bottom != before.bottom
+            || style != before_style
+        {
+            return Err(anyhow!("le mode fenetre ne remet pas la fenetre d'origine"));
+        }
+        Ok(())
+    })();
+
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+        let _ = UnregisterClassW(class_name, HINSTANCE(hinstance.0));
+    }
+    result?;
+    Ok("modes de fenetre : plein ecran sans bordure puis mode fenetre, retour a l'origine : ok".to_string())
 }
 
 /// The frame rate is built from real frame gaps, never from the refresh rate.

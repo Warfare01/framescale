@@ -79,9 +79,11 @@ impl WindowCapture {
             "capture : intervalle mini {} ({unthrottled})",
             if unthrottled { "applique" } else { "non disponible" }
         ));
-        session
-            .StartCapture()
-            .map_err(|e| anyhow!("demarrage de la capture impossible : {e}"))?;
+        session.StartCapture().map_err(|e| {
+            anyhow!(
+                "demarrage de la capture impossible : {e}. Si le jeu est en plein ecran exclusif, mets-le en mode fenetre ou plein ecran fenetre, ou utilise le bouton Mettre le jeu en fenetre"
+            )
+        })?;
 
         Ok(Self {
             pool,
@@ -272,6 +274,9 @@ fn create_item(hwnd: windows::Win32::Foundation::HWND) -> Result<GraphicsCapture
     let interop: IGraphicsCaptureItemInterop =
         factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .map_err(|e| anyhow!("API de capture indisponible (Windows 10 1803 est requis) : {e}"))?;
-    unsafe { interop.CreateForWindow(hwnd) }
-        .map_err(|e| anyhow!("capture de la fenetre refusee : {e}"))
+    unsafe { interop.CreateForWindow(hwnd) }.map_err(|e| {
+        anyhow!(
+            "capture de la fenetre refusee : {e}. Si le jeu est en plein ecran exclusif, mets-le en mode fenetre ou utilise le bouton Mettre le jeu en fenetre. Si le jeu tourne en administrateur, lance FrameScale en administrateur"
+        )
+    })
 }

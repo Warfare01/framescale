@@ -54,7 +54,9 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
 - **Cadrage** : remplir l'ecran, ou conserver le ratio avec des bandes noires.
 - **Ecran de sortie** : l'overlay peut aller sur un autre ecran que celui du jeu.
 - **Tearing** : option pour presenter sans synchronisation verticale.
-- **Plein ecran sans bordure** : la fenetre du jeu recoit un style popup et couvre son moniteur. Le style d'origine est rendu a l'arret.
+- **Affichage fluide** : avec la synchronisation verticale, l'image attend le rafraichissement de l'ecran sans image sautee ; sans elle, elle s'affiche des qu'une image du jeu arrive. La file d'affichage est limitee a une image pour reduire la latence.
+- **Plein ecran sans bordure** : la fenetre du jeu recoit un style popup et couvre son moniteur. Le style d'origine est rendu a l'arret. Si le jeu remet sa propre bordure, FrameScale reapplique le style plusieurs fois. Le jeu n'est pas mis au premier plan : c'est l'overlay qui reste devant, pour que cliquer dans le jeu ne cache pas l'image agrandie.
+- **Mettre le jeu en fenetre** : un bouton a cote de l'option ci-dessus. Pour un jeu bloque en plein ecran (mode affichage grise, par exemple), FrameScale le met dans une fenetre 16:9 plus petite, a agrandir ensuite. Un second clic remet la fenetre comme avant. Le style d'origine revient aussi a l'arret.
 - **Generation d'images (experimentale)** : l'overlay presente deux images par image capturee. La seconde est un fondu entre les deux dernieres captures. Il n'y a pas encore de modele de mouvement : c'est la base qui permet de regler la cadence et la latence.
 - **Panneau en jeu** : `Ctrl+Alt+O` affiche un panneau sombre en haut a droite du jeu, dans l'esprit du panneau de performance des pilotes AMD. Il donne les images par seconde en grand, le temps reel entre deux images en millisecondes, les images du jeu, les images generees, la frequence de l'ecran et le minimum du jeu sur les dix dernieres secondes (pour voir une chute que la moyenne cache), puis une courbe remplie des dernieres secondes, le filtre actif, la taille capturee et le preset en cours. La souris et le clavier traversent l'image agrandie et le panneau : le jeu les garde. Lui et l'image se remettent devant les autres fenetres quand le jeu change la sienne.
 
@@ -217,7 +219,8 @@ Pas repris, et pourquoi :
 
 ## Limites connues
 
-- Un jeu en **plein ecran exclusif** n'est pas capturable : le mettre en plein ecran fenetre.
+- Un jeu en **plein ecran exclusif** n'est pas capturable : le mettre en plein ecran fenetre, ou cliquer sur `Mettre le jeu en fenetre`.
+- Si le mode fenetre est grise dans un jeu (souvent quand sa generation d'images DLSS/FSR est active), le desactiver dans le jeu pour debloquer le choix, ou utiliser `Mettre le jeu en fenetre`.
 - La generation d'images reste un fondu simple entre deux images, sans modele de mouvement.
 - `NIS` reprend l'algorithme d'affutage NVSharpen de NVIDIA Image Scaling, rewrite en pixel shader (`PSNvSharpen`). L'agrandissement, lui, utilise notre Lanczos2 : le noyau a 6 phases du SDK n'est pas encore repris.
 - `Bicubic + CAS` est une version simple de CAS, pas le code d'AMD.

@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "framescale"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "anyhow",
  "eframe",

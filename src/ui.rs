@@ -370,6 +370,7 @@ impl FrameScaleApp {
         self.preset_ui(ui);
         let monitors = self.monitors.clone();
         let adapters = self.adapters.clone();
+        let mut toggle_windowed = false;
         let profile = &mut self.engine.profile;
 
         ui.horizontal(|ui| {
@@ -450,23 +451,44 @@ impl FrameScaleApp {
                 "AMD Fluid Motion Frames und NVIDIA Smooth Motion machen dasselbe im Treiber, mit ihren eigenen Algorithmen. Hier ist es eine Mischung, nicht ihre.",
             ));
         }
-        ui.checkbox(
-            &mut profile.borderless,
-            tr(
+        ui.horizontal(|ui| {
+            ui.checkbox(
+                &mut profile.borderless,
+                tr(
+                    l,
+                    "Plein ecran sans bordure sur la fenetre du jeu",
+                    "Borderless fullscreen on the game window",
+                    "Pantalla completa sin bordes en la ventana del juego",
+                    "Randloses Vollbild für das Spielfenster",
+                ),
+            )
+            .on_hover_text(tr(
                 l,
-                "Plein ecran sans bordure sur la fenetre du jeu",
-                "Borderless fullscreen on the game window",
-                "Pantalla completa sin bordes en la ventana del juego",
-                "Randloses Vollbild für das Spielfenster",
-            ),
-        )
-        .on_hover_text(tr(
-            l,
-            "Retire les bordures de la fenetre du jeu et l'etire sur l'ecran. L'overlay lit cette fenetre.",
-            "Removes the borders of the game window and stretches it over the screen. The overlay reads this window.",
-            "Quita los bordes de la ventana del juego y la estira por la pantalla. El overlay lee esta ventana.",
-            "Entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm. Das Overlay liest dieses Fenster.",
-        ));
+                "Retire les bordures de la fenetre du jeu et l'etire sur l'ecran. L'overlay lit cette fenetre.",
+                "Removes the borders of the game window and stretches it over the screen. The overlay reads this window.",
+                "Quita los bordes de la ventana del juego y la estira por la pantalla. El overlay lee esta ventana.",
+                "Entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm. Das Overlay liest dieses Fenster.",
+            ));
+            if ui
+                .button(tr(
+                    l,
+                    "Mettre le jeu en fenetre",
+                    "Put the game in a window",
+                    "Poner el juego en ventana",
+                    "Spiel ins Fenster setzen",
+                ))
+                .on_hover_text(tr(
+                    l,
+                    "Pour un jeu bloque en plein ecran : FrameScale le met dans une fenetre plus petite, a agrandir ensuite. Clique encore pour remettre comme avant.",
+                    "For a game stuck in fullscreen: FrameScale puts it in a smaller window, to upscale next. Click again to put it back.",
+                    "Para un juego bloqueado en pantalla completa: FrameScale lo pone en una ventana mas pequena, para ampliar despues. Pulsa otra vez para volver atras.",
+                    "Fuer ein Spiel, das im Vollbild festhaengt: FrameScale setzt es in ein kleineres Fenster, das dann vergroessert wird. Nochmal klicken setzt es zurueck.",
+                ))
+                .clicked()
+            {
+                toggle_windowed = true;
+            }
+        });
         ui.checkbox(
             &mut profile.topmost,
             tr(
@@ -646,6 +668,10 @@ impl FrameScaleApp {
                 "(neu starten, um es anzuwenden)",
             ));
         });
+
+        if toggle_windowed {
+            self.engine.toggle_windowed();
+        }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
