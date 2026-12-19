@@ -129,6 +129,7 @@ pub fn run() -> Result<String> {
     let nis_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Nis)?;
     let cas_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Cas)?;
     let aspect_line = aspect_offset_check(&device, &mut scaler, &source)?;
+    let integer_fill_line = integer_fill_check(&device, &mut scaler, &source)?;
     let blend_line = blend_smoke(&device, &mut scaler, &source)?;
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
@@ -142,7 +143,7 @@ pub fn run() -> Result<String> {
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{aspect_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{pixels_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{aspect_line}\n{integer_fill_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{pixels_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -391,6 +392,117 @@ fn aspect_offset_check(device: &Device, scaler: &mut Scaler, source: &Source) ->
     Ok(format!(
         "FSR 1 avec bandes noires : meme image que sans bandes (ecart {worst}) : ok"
     ))
+}
+
+/// Integer with "Fill the screen" must cover the whole target even when the
+/// ratio is not whole (here 320x180 -> 800x450, 2.5x), with hard pixels read
+/// from the nearest source texel. With "Keep the ratio" it must keep equal
+/// blocks and black bars, and the Pixel art preset must fill the screen.
+fn integer_fill_check(device: &Device, scaler: &mut Scaler, source: &Source) -> Result<String> {
+    let cases = [
+        (
+            (1280u32, 720u32),
+            (2048u32, 1152u32),
+            AspectMode::Aspect,
+            (1280u32, 720u32, 384i32, 216i32),
+            "1280x720 vers 2048x1152, Conserver le ratio",
+        ),
+        (
+            (1280, 720),
+            (2048, 1152),
+            AspectMode::Stretch,
+            (2048, 1152, 0, 0),
+            "1280x720 vers 2048x1152, Remplir l'ecran",
+        ),
+        (
+            (1024, 576),
+            (2048, 1152),
+            AspectMode::Aspect,
+            (2048, 1152, 0, 0),
+            "1024x576 vers 2048x1152, Conserver le ratio",
+        ),
+    ];
+    for (src, dst, aspect, want, name) in cases {
+        let profile = Profile {
+            mode: ScaleMode::Integer,
+            aspect,
+            ..Profile::default()
+        };
+        let got = crate::d3d::viewport(&profile, src, dst);
+        if got != want {
+            return Err(anyhow!(
+                "cadrage Integer faux pour {name} : {got:?} au lieu de {want:?}"
+            ));
+        }
+    }
+
+    let mut preset = Profile::default();
+    crate::settings::Preset::PixelArt.apply(&mut preset);
+    if preset.mode != ScaleMode::Integer || preset.aspect != AspectMode::Stretch {
+        return Err(anyhow!(
+            "le prereglage Pixel art doit remplir l'ecran (Integer + Remplir l'ecran)"
+        ));
+    }
+
+    let (w, h) = (800u32, 450u32);
+    let stretch = Profile {
+        mode: ScaleMode::Integer,
+        aspect: AspectMode::Stretch,
+        ..Profile::default()
+    };
+    let target = create_target(device, w, h)?;
+    let staging = create_staging(device, w, h)?;
+    scaler.draw(
+        &device.device,
+        &device.ctx,
+        crate::d3d::DrawRequest {
+            src: &source.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &target.rtv,
+            dst: (w, h),
+            profile: &stretch,
+        },
+    )?;
+    let pixels = read_back(device, &target.texture, &staging, w, h)?;
+    let mut bad = 0u32;
+    for y in 0..h {
+        let fy = (y as f32 + 0.5) * SRC_H as f32 / h as f32;
+        let sy = (fy.floor() as i64).clamp(0, SRC_H as i64 - 1);
+        for x in 0..w {
+            let fx = (x as f32 + 0.5) * SRC_W as f32 / w as f32;
+            let sx = (fx.floor() as i64).clamp(0, SRC_W as i64 - 1);
+            let i = ((y * w + x) * 4) as usize;
+            // Nearest texel; accept either neighbour on an exact boundary.
+            let mut ok = false;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let nx = (sx + dx).clamp(0, SRC_W as i64 - 1) as u32;
+                    let ny = (sy + dy).clamp(0, SRC_H as i64 - 1) as u32;
+                    let want = source_pixel(nx, ny);
+                    if (0..3).all(|c| (pixels[i + c] as i32 - want[c] as i32).abs() <= 1) {
+                        ok = true;
+                    }
+                }
+            }
+            if !ok {
+                bad += 1;
+            }
+        }
+    }
+    if bad > 0 {
+        return Err(anyhow!(
+            "Integer Remplir l'ecran ne lit pas les pixels les plus proches ({bad} pixels faux sur {})",
+            w * h
+        ));
+    }
+    // Bottom-right corner: no black bar there.
+    let corner = (((h - 1) * w + (w - 1)) * 4) as usize;
+    if pixels[corner..corner + 3].iter().any(|v| *v < 200) {
+        return Err(anyhow!(
+            "Integer Remplir l'ecran laisse une bande noire en bas a droite"
+        ));
+    }
+    Ok("Integer Remplir l'ecran : 320x180 vers 800x450 couvert, pixels les plus proches : ok".to_string())
 }
 
 /// Blend the test image with itself: the result must be the source image, which
@@ -1182,29 +1294,33 @@ struct Source {
     texture: ID3D11Texture2D,
 }
 
+/// One pixel of the test picture, as the three bytes stored in memory.
+fn source_pixel(x: u32, y: u32) -> [u8; 3] {
+    let block = ((x / 16 + y / 16) % 2) as u8 * 190;
+    let gradient = (x * 255 / SRC_W) as u8;
+    if y >= SRC_H * 2 / 3 {
+        // Flat diagonal stripes: the case of the 2D filter (xBR).
+        let band = ((x + y) / 8).is_multiple_of(2);
+        if band {
+            [250, 240, 230]
+        } else {
+            [30, 50, 120]
+        }
+    } else {
+        [block / 2 + gradient / 3, block, gradient]
+    }
+}
+
 fn create_source(device: &Device) -> Result<Source> {
     let mut data = vec![0u8; (SRC_W * SRC_H * 4) as usize];
     for y in 0..SRC_H {
         for x in 0..SRC_W {
-            let block = ((x / 16 + y / 16) % 2) as u8 * 190;
-            let gradient = (x * 255 / SRC_W) as u8;
+            let [c0, c1, c2] = source_pixel(x, y);
             let index = ((y * SRC_W + x) * 4) as usize;
-            data[index] = block / 2 + gradient / 3;
-            data[index + 1] = block;
-            data[index + 2] = gradient;
+            data[index] = c0;
+            data[index + 1] = c1;
+            data[index + 2] = c2;
             data[index + 3] = 255;
-            if y >= SRC_H * 2 / 3 {
-                // Flat diagonal stripes: the case of the 2D filter (xBR).
-                let band = ((x + y) / 8) % 2 == 0;
-                let (r, g, b) = if band {
-                    (250u8, 240u8, 230u8)
-                } else {
-                    (30u8, 50u8, 120u8)
-                };
-                data[index] = r;
-                data[index + 1] = g;
-                data[index + 2] = b;
-            }
         }
     }
     let desc = D3D11_TEXTURE2D_DESC {

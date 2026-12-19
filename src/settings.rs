@@ -77,7 +77,7 @@ impl ScaleMode {
     pub fn help(self) -> &'static str {
         match self {
             ScaleMode::Integer => {
-                "Agrandit par blocs entiers, sans melange. Pixels nets et durs. Bandes noires si le rapport n'est pas entier."
+                "Agrandit par blocs entiers egaux (2x, 3x...), sans melange. Conserver le ratio met des bandes noires si le rapport n'est pas entier. Remplir l'ecran occupe tout l'ecran, avec des blocs parfois inegaux."
             }
             ScaleMode::Lanczos => {
                 "Melange 16 pixels voisins avec une courbe douce. Bon equilibre entre nettete et douceur."
@@ -126,7 +126,7 @@ impl ScaleMode {
         match lang {
             Lang::Fr => self.help(),
             Lang::En => match self {
-                ScaleMode::Integer => "Enlarges by whole blocks, with no blend. Sharp, hard pixels. Black bars if the ratio is not whole.",
+                ScaleMode::Integer => "Enlarges by equal whole blocks (2x, 3x...), with no blend. Keep the ratio adds black bars if the ratio is not whole. Fill the screen covers the whole screen, with some blocks uneven.",
                 ScaleMode::Lanczos => "Blends 16 neighbour pixels with a smooth curve. A good balance between sharp and soft.",
                 ScaleMode::Fsr1 => "Spatial filter from AMD, unchanged MIT code, in two passes (EASU then RCAS). Sharp, fast, runs on any card.",
                 ScaleMode::Nis => "NVIDIA Image Scaling: Lanczos2 upscale, then edge-adaptive sharpening (NVSharpen, NVIDIA MIT code).",
@@ -136,7 +136,7 @@ impl ScaleMode {
                 ScaleMode::Xbr => "For 2D and pixel art: detects edges and rounds the corners of pixels. Flat areas stay sharp, diagonals become smooth.",
             },
             Lang::Es => match self {
-                ScaleMode::Integer => "Amplia por bloques enteros, sin mezcla. Pixeles nitidos y duros. Barras negras si la proporcion no es entera.",
+                ScaleMode::Integer => "Amplia por bloques enteros iguales (2x, 3x...), sin mezcla. Mantener la proporcion pone barras negras si la proporcion no es entera. Llenar la pantalla ocupa toda la pantalla, con bloques a veces desiguales.",
                 ScaleMode::Lanczos => "Mezcla 16 pixeles vecinos con una curva suave. Buen equilibrio entre nitidez y suavidad.",
                 ScaleMode::Fsr1 => "Filtro espacial de AMD, codigo MIT sin cambios, en dos pasos (EASU y RCAS). Nitido, rapido, funciona en cualquier tarjeta.",
                 ScaleMode::Nis => "NVIDIA Image Scaling: ampliacion Lanczos2 y luego nitidez adaptativa a los bordes (NVSharpen, codigo MIT de NVIDIA).",
@@ -146,7 +146,7 @@ impl ScaleMode {
                 ScaleMode::Xbr => "Para 2D y pixel art: detecta bordes y redondea las esquinas de los pixeles. Las zonas lisas siguen nitidas, las diagonales se suavizan.",
             },
             Lang::De => match self {
-                ScaleMode::Integer => "Vergroessert in ganzen Bloecken, ohne Mischung. Scharfe, harte Pixel. Schwarze Balken, wenn das Verhaeltnis nicht ganzzahlig ist.",
+                ScaleMode::Integer => "Vergroessert in gleichen ganzen Bloecken (2x, 3x...), ohne Mischung. Verhaeltnis halten bringt schwarze Balken, wenn das Verhaeltnis nicht ganzzahlig ist. Bildschirm fuellen fuellt den ganzen Bildschirm, mit teils ungleichen Bloecken.",
                 ScaleMode::Lanczos => "Mischt 16 Nachbarpixel mit einer weichen Kurve. Guter Ausgleich zwischen Schaerfe und Weichheit.",
                 ScaleMode::Fsr1 => "Spatialer Filter von AMD, unveraenderter MIT-Code, in zwei Durchgaengen (EASU, dann RCAS). Scharf, schnell, laeuft auf jeder Karte.",
                 ScaleMode::Nis => "NVIDIA Image Scaling: Lanczos2-Vergroesserung, dann kantenadaptive Schaerfung (NVSharpen, MIT-Code von NVIDIA).",
@@ -156,11 +156,6 @@ impl ScaleMode {
                 ScaleMode::Xbr => "Fuer 2D und Pixel-Art: erkennt Kanten und rundet die Ecken der Pixel ab. Flaechen bleiben scharf, Diagonalen werden weich.",
             },
         }
-    }
-
-    /// The integer filter keeps its own integer ratio and ignores the aspect mode.
-    pub fn uses_aspect_mode(self) -> bool {
-        !matches!(self, ScaleMode::Integer)
     }
 
     pub fn uses_two_passes(self) -> bool {
@@ -274,7 +269,7 @@ impl Preset {
                 "Pour une puce graphique integree : un seul passage, reglage doux, pas de compteurs."
             }
             Preset::PixelArt => {
-                "Pour la 2D et le pixel art : blocs entiers, aucun melange, aucun affutage."
+                "Pour la 2D et le pixel art : blocs nets, sans melange ni affutage. Remplit l'ecran. Avec Conserver le ratio, bandes noires si le rapport n'est pas entier."
             }
             Preset::Smooth => {
                 "Pour un jeu bloque a 30 images/s : ajoute une image entre deux images et affiche les compteurs."
@@ -298,7 +293,7 @@ impl Preset {
                 Preset::Quality => "AMD FSR 1: the best picture on a still image. Needs a bit more compute.",
                 Preset::Competitive => "Priority to response time: no sync, no added frame, counters on.",
                 Preset::Small => "For an integrated graphics chip: one pass, soft setting, no counters.",
-                Preset::PixelArt => "For 2D and pixel art: whole blocks, no blend, no sharpening.",
+                Preset::PixelArt => "For 2D and pixel art: crisp blocks, no blend, no sharpening. Fills the screen. With Keep the ratio, black bars if the ratio is not whole.",
                 Preset::Smooth => "For a game locked at 30 frames/s: adds a frame between two frames and shows the counters.",
                 Preset::AmdFrameGen => "AMD CAS plus frame generation. No vertical sync, so no waiting for the screen: FreeSync follows by itself.",
                 Preset::NvidiaFrameGen => "NVIDIA NVSharpen plus frame generation, with vertical sync. For an NVIDIA card with G-Sync.",
@@ -310,7 +305,7 @@ impl Preset {
                 Preset::Quality => "FSR 1 de AMD: la mejor imagen en una imagen fija. Pide un poco mas de calculo.",
                 Preset::Competitive => "Prioridad al tiempo de respuesta: sin sincronizacion, sin imagen anadida, contadores encendidos.",
                 Preset::Small => "Para un chip grafico integrado: un solo paso, ajuste suave, sin contadores.",
-                Preset::PixelArt => "Para 2D y pixel art: bloques enteros, sin mezcla, sin nitidez.",
+                Preset::PixelArt => "Para 2D y pixel art: bloques nitidos, sin mezcla ni nitidez. Llena la pantalla. Con Mantener la proporcion, barras negras si la proporcion no es entera.",
                 Preset::Smooth => "Para un juego bloqueado a 30 imagenes/s: anade una imagen entre dos imagenes y muestra los contadores.",
                 Preset::AmdFrameGen => "CAS de AMD mas generacion de imagenes. Sin sincronizacion vertical, asi que sin espera de la pantalla: FreeSync sigue solo.",
                 Preset::NvidiaFrameGen => "NVSharpen de NVIDIA mas generacion de imagenes, con sincronizacion vertical. Para una tarjeta NVIDIA con G-Sync.",
@@ -322,7 +317,7 @@ impl Preset {
                 Preset::Quality => "AMD FSR 1: das beste Bild bei einem Standbild. Braucht etwas mehr Rechenleistung.",
                 Preset::Competitive => "Vorrang fuer die Reaktionszeit: keine Synchronisation, kein zusaetzliches Bild, Zaehler an.",
                 Preset::Small => "Fuer einen integrierten Grafikchip: ein Durchgang, weiche Einstellung, keine Zaehler.",
-                Preset::PixelArt => "Fuer 2D und Pixel-Art: ganze Bloecke, keine Mischung, keine Schaerfung.",
+                Preset::PixelArt => "Fuer 2D und Pixel-Art: scharfe Bloecke, keine Mischung, keine Schaerfung. Fuellt den Bildschirm. Mit Verhaeltnis halten: schwarze Balken, wenn das Verhaeltnis nicht ganzzahlig ist.",
                 Preset::Smooth => "Fuer ein Spiel mit 30 Bildern/s: fuegt ein Bild zwischen zwei Bildern ein und zeigt die Zaehler.",
                 Preset::AmdFrameGen => "AMD CAS plus Bilderzeugung. Keine vertikale Synchronisation, also kein Warten auf den Bildschirm: FreeSync folgt von selbst.",
                 Preset::NvidiaFrameGen => "NVSharpen von NVIDIA plus Bilderzeugung, mit vertikaler Synchronisation. Fuer eine NVIDIA-Karte mit G-Sync.",
@@ -410,7 +405,7 @@ impl Preset {
                 true,
                 false,
                 false,
-                AspectMode::Aspect,
+                AspectMode::Stretch,
                 false,
             ),
             Preset::Smooth => (

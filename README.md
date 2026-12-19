@@ -42,7 +42,7 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
 
 - **Capture de fenetre** avec Windows Graphics Capture (Windows 10 1803 ou plus recent). La capture vise la fenetre, pas l'ecran : l'overlay ne se capture pas lui-meme et le jeu peut etre recouvert. Si la fenetre du jeu change de taille en cours de route (passage en plein ecran sans bordure, changement de resolution, redimensionnement), la capture se remet a la nouvelle taille : l'image garde tous les pixels du jeu.
 - **Mise a l'echelle** par plusieurs methodes :
-  - `Integer` : plus proche voisin, rapport entier, image centree avec bandes noires.
+  - `Integer` : plus proche voisin, sans melange. Avec `Conserver le ratio`, blocs entiers egaux et image centree avec bandes noires si le rapport n'est pas entier. Avec `Remplir l'ecran`, l'image occupe tout l'ecran (les blocs peuvent etre inegaux si le rapport n'est pas entier).
   - `Lanczos2` : filtre fenetre-sinc 4x4.
   - `FSR 1` : EASU puis RCAS, code officiel AMD (MIT) dans `third_party/raw/ffx_fsr1.h`.
   - `NIS (Lanczos + NVSharpen)` : agrandissement Lanczos2, puis l'affutage adaptatif de NVIDIA Image Scaling (algorithme NVSharpen, licence MIT).
@@ -51,7 +51,7 @@ La suite dit ce que fait chaque fonction et comment le projet est construit. Le 
   - `Bicubic + CAS` : Catmull-Rom (plus net que Lanczos) suivi d'un affutage adaptatif au contraste, dans l'esprit de CAS.
   - `xBR (2D, pixel art)` : detecte les contours entre pixels et arrondit les coins des pixels. Les aplats restent nets et les diagonales deviennent lisses au lieu d'escaliers. Portage du shader xBR-lv2 de Hyllian (MIT), reecrit pour ce filtre en une passe.
 - **Choix de la carte graphique** : le calcul peut tourner sur la carte dediee ou sur la puce integree. Utile sur un portable ou le jeu tourne sur la puce.
-- **Cadrage** : remplir l'ecran, ou conserver le ratio avec des bandes noires.
+- **Cadrage** : remplir l'ecran, ou conserver le ratio avec des bandes noires. Vaut aussi pour `Integer` : `Remplir l'ecran` etire les pixels sur tout l'ecran, `Conserver le ratio` garde des blocs egaux.
 - **Ecran de sortie** : l'overlay peut aller sur un autre ecran que celui du jeu.
 - **Tearing** : option pour presenter sans synchronisation verticale.
 - **Affichage fluide** : avec la synchronisation verticale, l'image attend le rafraichissement de l'ecran sans image sautee ; sans elle, elle s'affiche des qu'une image du jeu arrive. La file d'affichage est limitee a une image pour reduire la latence. La lecture des images se reveille a l'arrivee d'une image de Windows (evenement de la capture), et le dessin se reveille des que cette image est prete : plus d'attente sur le pas de l'horloge Windows (environ 15,6 ms), qui bloquait un jeu rapide vers 60 images par seconde.
@@ -110,7 +110,7 @@ Pour garder tes propres reglages : ecris un nom dans le champ, puis clique sur `
 | Qualite | FSR 1, nettete 0.45 | oui | non | Meilleur rendu fixe |
 | Competitif | CAS (AMD), nettete 0.35 | non, tearing | non | Temps de reponse d'abord |
 | Petite carte | Lanczos2, nettete 0.25 | oui | non | Pour une puce integree |
-| Pixel art | Integer | oui | non | Blocs entiers, sans melange |
+| Pixel art | Integer | oui | non | Blocs nets, sans melange, remplit l'ecran |
 | Fluidite | FSR 1, nettete 0.45 | oui | oui | Pour un jeu bloque a 30 images/s |
 | AMD + images | CAS (AMD), nettete 0.40 | non, tearing | oui | CAS et generation, pour FreeSync |
 | NVIDIA + images | NIS, nettete 0.50 | oui | oui | NVSharpen et generation, pour G-Sync |

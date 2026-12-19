@@ -691,7 +691,11 @@ impl Scaler {
 /// Where the picture goes inside the overlay: full screen, aspect fit, or an
 /// integer ratio with black bars.
 pub(crate) fn viewport(profile: &Profile, src: (u32, u32), dst: (u32, u32)) -> (u32, u32, i32, i32) {
-    if profile.mode == ScaleMode::Integer {
+    // Whole blocks only with "Keep the ratio": the largest integer ratio that
+    // fits, centred, with black bars. With "Fill the screen" the picture covers
+    // the whole target: nearest-neighbour sampling keeps hard pixels, with some
+    // uneven blocks when the ratio is not whole.
+    if profile.mode == ScaleMode::Integer && profile.aspect == crate::settings::AspectMode::Aspect {
         let kx = dst.0 / src.0.max(1);
         let ky = dst.1 / src.1.max(1);
         let k = kx.min(ky).max(1);

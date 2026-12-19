@@ -622,19 +622,24 @@ impl FrameScaleApp {
             ));
         }
 
-        if profile.mode.uses_aspect_mode() {
-            ui.horizontal(|ui| {
-                ui.label(tr(l, "Cadrage", "Framing", "Encuadre", "Bildlage"));
-                egui::ComboBox::from_id_salt("aspect-mode")
-                    .selected_text(profile.aspect.label_in(l))
-                    .width(190.0)
-                    .show_ui(ui, |ui| {
-                        for aspect in crate::settings::AspectMode::ALL {
-                            ui.selectable_value(&mut profile.aspect, aspect, aspect.label_in(l));
-                        }
-                    });
-            });
-        }
+        let framing = ui.horizontal(|ui| {
+            ui.label(tr(l, "Cadrage", "Framing", "Encuadre", "Bildlage"));
+            egui::ComboBox::from_id_salt("aspect-mode")
+                .selected_text(profile.aspect.label_in(l))
+                .width(190.0)
+                .show_ui(ui, |ui| {
+                    for aspect in crate::settings::AspectMode::ALL {
+                        ui.selectable_value(&mut profile.aspect, aspect, aspect.label_in(l));
+                    }
+                });
+        });
+        framing.response.on_hover_text(tr(
+            l,
+            "Remplir l'ecran etire l'image sur tout l'ecran. Conserver le ratio garde la forme du jeu, avec des bandes noires. Avec Integer, Conserver le ratio garde des blocs egaux ; Remplir l'ecran peut donner des blocs inegaux.",
+            "Fill the screen stretches the picture over the whole screen. Keep the ratio keeps the shape of the game, with black bars. With Integer, Keep the ratio keeps equal blocks; Fill the screen may give uneven blocks.",
+            "Llenar la pantalla estira la imagen por toda la pantalla. Mantener la proporcion conserva la forma del juego, con barras negras. Con Integer, Mantener la proporcion conserva bloques iguales; Llenar la pantalla puede dar bloques desiguales.",
+            "Bildschirm fuellen streckt das Bild ueber den ganzen Bildschirm. Verhaeltnis halten behaelt die Form des Spiels, mit schwarzen Balken. Mit Integer behaelt Verhaeltnis halten gleiche Bloecke; Bildschirm fuellen kann ungleiche Bloecke geben.",
+        ));
 
         ui.horizontal(|ui| {
             ui.label(tr(l, "Ecran de sortie", "Output screen", "Pantalla de salida", "Ausgabebildschirm"));
@@ -1208,10 +1213,10 @@ impl FrameScaleApp {
                 ));
                 ui.label(tr(
                     l,
-                    "• Cadrage : remplir deforme un peu. Conserver le ratio met des bandes noires.",
-                    "• Framing: fill distorts a bit. Keep the ratio puts black bars.",
-                    "• Encuadre: llenar deforma un poco. Mantener la proporción pone barras negras.",
-                    "• Bildlage: Füllen verzerrt etwas. Verhältnis halten bringt schwarze Balken.",
+                    "• Cadrage : remplir etire l'image sur tout l'ecran. Conserver le ratio met des bandes noires. Avec Integer, remplir garde des pixels nets, parfois de largeur inegale.",
+                    "• Framing: fill stretches the picture over the whole screen. Keep the ratio puts black bars. With Integer, fill keeps hard pixels, sometimes of uneven width.",
+                    "• Encuadre: llenar estira la imagen por toda la pantalla. Mantener la proporción pone barras negras. Con Integer, llenar mantiene píxeles nítidos, a veces de ancho desigual.",
+                    "• Bildlage: Füllen streckt das Bild über den ganzen Bildschirm. Verhältnis halten bringt schwarze Balken. Mit Integer behält Füllen harte Pixel, teils mit ungleicher Breite.",
                 ));
                 ui.label(tr(
                     l,
