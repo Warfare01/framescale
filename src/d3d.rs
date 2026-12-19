@@ -698,16 +698,19 @@ pub(crate) fn viewport(profile: &Profile, src: (u32, u32), dst: (u32, u32)) -> (
     if profile.mode == ScaleMode::Integer && profile.aspect == crate::settings::AspectMode::Aspect {
         let kx = dst.0 / src.0.max(1);
         let ky = dst.1 / src.1.max(1);
-        let k = kx.min(ky).max(1);
-        let w = src.0 * k;
-        let h = src.1 * k;
-        if w <= dst.0 && h <= dst.1 {
-            return (w, h, ((dst.0 - w) / 2) as i32, ((dst.1 - h) / 2) as i32);
+        let k = kx.min(ky);
+        if k >= 1 {
+            let w = src.0 * k;
+            let h = src.1 * k;
+            if w <= dst.0 && h <= dst.1 {
+                return (w, h, ((dst.0 - w) / 2) as i32, ((dst.1 - h) / 2) as i32);
+            }
         }
-        return (dst.0, dst.1, 0, 0);
+        // Source larger than the target: no whole ratio fits. Fall through to
+        // keep the shape of the picture instead of stretching it.
     }
     if profile.aspect == crate::settings::AspectMode::Aspect {
-        let scale = (dst.0 as f32 / src.0 as f32).min(dst.1 as f32 / src.1 as f32);
+        let scale = (dst.0 as f32 / src.0.max(1) as f32).min(dst.1 as f32 / src.1.max(1) as f32);
         let w = ((src.0 as f32 * scale).round() as u32).clamp(1, dst.0);
         let h = ((src.1 as f32 * scale).round() as u32).clamp(1, dst.1);
         return (w, h, ((dst.0 - w) / 2) as i32, ((dst.1 - h) / 2) as i32);

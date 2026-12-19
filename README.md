@@ -100,7 +100,7 @@ Non branche pour l'instant : FreeSync, reglages 3D et reglages de performance. L
 
 La section `Mise a l'echelle` propose une liste deroulante de presets. Choisis un nom dans la liste pour l'appliquer, ou appuie sur `Ctrl+Alt+P` pour passer au suivant. Un preset ne touche ni la fenetre visee, ni les raccourcis, ni l'ecran, ni la carte graphique. Clique sur `Enregistrer le profil` pour garder le resultat pour ce jeu.
 
-Pour garder tes propres reglages : ecris un nom dans le champ, puis clique sur `Enregistrer ce preset`. Il apparait a la fin de la liste, et `Supprimer ce preset` le retire. Les presets enregistres sont dans `%APPDATA%\FrameScale\profiles.json`, avec les profils.
+Pour garder tes propres reglages : ecris un nom dans le champ, puis clique sur `Enregistrer ce preset`. Il apparait a la fin de la liste, et `Supprimer ce preset` le retire. Les presets enregistres sont dans `%APPDATA%\FrameScale\profiles.json`, avec les profils. Un profil enregistre avec l'ancien preset `Pixel art` (blocs entiers, bandes noires) passe seul a `Remplir l'ecran` au premier lancement de la 2.0.7.
 
 | Prereglage | Filtre | Sync | Gen. | Remarque |
 |---|---|---|---|---|

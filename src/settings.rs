@@ -720,12 +720,48 @@ pub fn log_file() -> PathBuf {
 pub fn load() -> Settings {
     let path = settings_file();
     match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-            log(&format!("profiles.json illisible ({err}), profils ignores"));
-            Settings::default()
-        }),
+        Ok(text) => {
+            let mut settings: Settings = serde_json::from_str(&text).unwrap_or_else(|err| {
+                log(&format!("profiles.json illisible ({err}), profils ignores"));
+                Settings::default()
+            });
+            if migrate_pixel_art(&mut settings) {
+                if let Err(err) = save(&settings) {
+                    log(&format!("profils migres non enregistres : {err:#}"));
+                }
+            }
+            settings
+        }
         Err(_) => Settings::default(),
     }
+}
+
+/// Before 2.0.7 the Pixel art preset kept whole blocks with black bars when the
+/// game window did not divide the screen. A profile saved with that preset
+/// moves to "Fill the screen", so the picture fills the screen right after the
+/// update without picking the preset again. A saved preset with the same name
+/// wins, so nothing moves in that case.
+pub(crate) fn migrate_pixel_art(settings: &mut Settings) -> bool {
+    let pixel_art = Preset::PixelArt.label();
+    if settings
+        .presets
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(pixel_art))
+    {
+        return false;
+    }
+    let mut changed = false;
+    for profile in &mut settings.profiles {
+        let named = profile
+            .preset
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(pixel_art));
+        if named && profile.mode == ScaleMode::Integer && profile.aspect == AspectMode::Aspect {
+            profile.aspect = AspectMode::Stretch;
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn save(settings: &Settings) -> Result<()> {

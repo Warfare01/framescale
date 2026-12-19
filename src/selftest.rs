@@ -238,6 +238,39 @@ fn presets_check() -> Result<String> {
         return Err(anyhow!("la liste des presets est incomplete"));
     }
 
+    // A profile saved with the old Pixel art preset (whole blocks, black bars
+    // on a window that does not divide the screen) moves to "Fill the screen".
+    let mut old = crate::settings::Settings::default();
+    old.profiles.push(Profile {
+        exe: "brotato.exe".to_string(),
+        mode: ScaleMode::Integer,
+        aspect: AspectMode::Aspect,
+        preset: Some("Pixel art".to_string()),
+        ..Profile::default()
+    });
+    old.profiles.push(Profile {
+        exe: "autre.exe".to_string(),
+        mode: ScaleMode::Integer,
+        aspect: AspectMode::Aspect,
+        preset: Some("Mon reglage".to_string()),
+        ..Profile::default()
+    });
+    if !crate::settings::migrate_pixel_art(&mut old) {
+        return Err(anyhow!("la migration du preset Pixel art n'a rien change"));
+    }
+    let migrated = old.find("brotato.exe").map(|p| p.aspect);
+    let kept = old.find("autre.exe").map(|p| p.aspect);
+    if migrated != Some(AspectMode::Stretch) || kept != Some(AspectMode::Aspect) {
+        return Err(anyhow!(
+            "migration Pixel art fausse : brotato {:?}, autre {:?}",
+            migrated,
+            kept
+        ));
+    }
+    if crate::settings::migrate_pixel_art(&mut old) {
+        return Err(anyhow!("la migration Pixel art se rejoue sans fin"));
+    }
+
     Ok(format!(
         "prereglages : {} essais, tous differents et dans les plages ; preset enregistre relu",
         seen.len()
@@ -421,6 +454,13 @@ fn integer_fill_check(device: &Device, scaler: &mut Scaler, source: &Source) -> 
             (2048, 1152, 0, 0),
             "1024x576 vers 2048x1152, Conserver le ratio",
         ),
+        (
+            (2560, 1600),
+            (1920, 1080),
+            AspectMode::Aspect,
+            (1728, 1080, 96, 0),
+            "2560x1600 vers 1920x1080, Conserver le ratio",
+        ),
     ];
     for (src, dst, aspect, want, name) in cases {
         let profile = Profile {
@@ -467,19 +507,17 @@ fn integer_fill_check(device: &Device, scaler: &mut Scaler, source: &Source) -> 
     let mut bad = 0u32;
     for y in 0..h {
         let fy = (y as f32 + 0.5) * SRC_H as f32 / h as f32;
-        let sy = (fy.floor() as i64).clamp(0, SRC_H as i64 - 1);
+        let (y_lo, y_hi) = nearest_span(fy);
         for x in 0..w {
             let fx = (x as f32 + 0.5) * SRC_W as f32 / w as f32;
-            let sx = (fx.floor() as i64).clamp(0, SRC_W as i64 - 1);
+            let (x_lo, x_hi) = nearest_span(fx);
             let i = ((y * w + x) * 4) as usize;
-            // Nearest texel; accept either neighbour on an exact boundary.
             let mut ok = false;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let nx = (sx + dx).clamp(0, SRC_W as i64 - 1) as u32;
-                    let ny = (sy + dy).clamp(0, SRC_H as i64 - 1) as u32;
-                    let want = source_pixel(nx, ny);
-                    if (0..3).all(|c| (pixels[i + c] as i32 - want[c] as i32).abs() <= 1) {
+            for ny in y_lo..=y_hi {
+                for nx in x_lo..=x_hi {
+                    let nx = nx.clamp(0, SRC_W as i64 - 1) as u32;
+                    let ny = ny.clamp(0, SRC_H as i64 - 1) as u32;
+                    if texel_matches(&pixels, i, nx, ny) {
                         ok = true;
                     }
                 }
@@ -503,6 +541,26 @@ fn integer_fill_check(device: &Device, scaler: &mut Scaler, source: &Source) -> 
         ));
     }
     Ok("Integer Remplir l'ecran : 320x180 vers 800x450 couvert, pixels les plus proches : ok".to_string())
+}
+
+/// Source texel indices to accept for a position: the nearest one, and the
+/// neighbour on the other side of an exact texel boundary where rounding can
+/// go either way.
+fn nearest_span(pos: f32) -> (i64, i64) {
+    let base = pos.floor() as i64;
+    let frac = pos - pos.floor();
+    if frac < 0.001 {
+        (base - 1, base)
+    } else if frac > 0.999 {
+        (base, base + 1)
+    } else {
+        (base, base)
+    }
+}
+
+fn texel_matches(pixels: &[u8], index: usize, x: u32, y: u32) -> bool {
+    let want = source_pixel(x, y);
+    (0..3).all(|c| (pixels[index + c] as i32 - want[c] as i32).abs() <= 1)
 }
 
 /// Blend the test image with itself: the result must be the source image, which
