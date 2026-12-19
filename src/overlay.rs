@@ -95,6 +95,8 @@ pub struct OverlayStatus {
     pub running: bool,
     pub src_size: (u32, u32),
     pub dst_size: (u32, u32),
+    /// Size of the picture area inside the overlay, without black bars.
+    pub view_size: (u32, u32),
     pub fps: f32,
     /// Frames caught from the game per second.
     pub base_fps: f32,
@@ -1286,6 +1288,12 @@ fn run(
                 if let Ok(mut st) = status.lock() {
                     st.src_size = src_size;
                     st.dst_size = (presenter.width, presenter.height);
+                    let (view_w, view_h, _, _) = crate::d3d::viewport(
+                        &profile,
+                        src_size,
+                        (presenter.width, presenter.height),
+                    );
+                    st.view_size = (view_w, view_h);
                     st.frames = total_frames;
                     st.generated = generated_frames;
                     st.doubling = profile.frame_gen && doubling;

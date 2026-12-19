@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::d3d::{Device, Scaler};
-use crate::settings::{Profile, ScaleMode};
+use crate::settings::{AspectMode, Profile, ScaleMode};
 
 const SRC_W: u32 = 320;
 const SRC_H: u32 = 180;
@@ -128,11 +128,13 @@ pub fn run() -> Result<String> {
 
     let nis_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Nis)?;
     let cas_line = sharpen_smoke(&device, &mut scaler, &source, ScaleMode::Cas)?;
+    let aspect_line = aspect_offset_check(&device, &mut scaler, &source)?;
     let blend_line = blend_smoke(&device, &mut scaler, &source)?;
     let capture_line = capture_smoke(&device, &mut scaler)?;
     let stats_line = crate::overlay::stats_smoke()?;
     let stats_toggle_line = stats_toggle_smoke()?;
     let window_mode_line = window_modes_check()?;
+    let pixels_line = pixels_check()?;
     let window_pick_line = window_pick_check()?;
     let z_order_line = z_order_check()?;
     let rates_line = rates_check()?;
@@ -140,7 +142,7 @@ pub fn run() -> Result<String> {
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{aspect_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{pixels_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -311,6 +313,86 @@ fn sharpen_smoke(
     ))
 }
 
+/// FSR 1 counts pixels from the corner of the picture. With black bars the
+/// picture starts lower in the target, and the result must still be exactly
+/// the same image as without bars.
+fn aspect_offset_check(device: &Device, scaler: &mut Scaler, source: &Source) -> Result<String> {
+    let bar_w: u32 = 1280;
+    let bar_h: u32 = 800; // 16:10 target for a 16:9 picture: 40 px bars.
+    let profile = Profile {
+        mode: ScaleMode::Fsr1,
+        sharpness: 0.4,
+        aspect: AspectMode::Aspect,
+        ..Profile::default()
+    };
+    let (view_w, view_h, vx, vy) =
+        crate::d3d::viewport(&profile, (SRC_W, SRC_H), (bar_w, bar_h));
+    if vx != 0 || vy != 40 || (view_w, view_h) != (1280, 720) {
+        return Err(anyhow!(
+            "cadrage de test inattendu : {view_w}x{view_h} a ({vx},{vy})"
+        ));
+    }
+
+    let target = create_target(device, bar_w, bar_h)?;
+    let staging = create_staging(device, bar_w, bar_h)?;
+    scaler.draw(
+        &device.device,
+        &device.ctx,
+        crate::d3d::DrawRequest {
+            src: &source.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &target.rtv,
+            dst: (bar_w, bar_h),
+            profile: &profile,
+        },
+    )?;
+    let with_bars = read_back(device, &target.texture, &staging, bar_w, bar_h)?;
+    for y in 0..vy as u32 {
+        for x in 0..bar_w {
+            let i = ((y * bar_w + x) * 4) as usize;
+            if with_bars[i] != 0 || with_bars[i + 1] != 0 || with_bars[i + 2] != 0 {
+                return Err(anyhow!("la bande noire n'est pas noire en ({x},{y})"));
+            }
+        }
+    }
+
+    let plain = create_target(device, view_w, view_h)?;
+    let plain_staging = create_staging(device, view_w, view_h)?;
+    scaler.draw(
+        &device.device,
+        &device.ctx,
+        crate::d3d::DrawRequest {
+            src: &source.srv,
+            src_size: (SRC_W, SRC_H),
+            target: &plain.rtv,
+            dst: (view_w, view_h),
+            profile: &profile,
+        },
+    )?;
+    let reference = read_back(device, &plain.texture, &plain_staging, view_w, view_h)?;
+    let mut worst = 0i32;
+    for y in 0..view_h {
+        for x in 0..view_w {
+            let a = (((y as i32 + vy) as u32 * bar_w + x + vx as u32) * 4) as usize;
+            let b = ((y * view_w + x) * 4) as usize;
+            for c in 0..3 {
+                let d = (with_bars[a + c] as i32 - reference[b + c] as i32).abs();
+                if d > worst {
+                    worst = d;
+                }
+            }
+        }
+    }
+    if worst > 1 {
+        return Err(anyhow!(
+            "FSR 1 decale l'image quand il y a des bandes noires (ecart {worst} avec le rendu sans bandes)"
+        ));
+    }
+    Ok(format!(
+        "FSR 1 avec bandes noires : meme image que sans bandes (ecart {worst}) : ok"
+    ))
+}
+
 /// Blend the test image with itself: the result must be the source image, which
 /// checks the frame generation pass and its two texture inputs.
 fn blend_smoke(device: &Device, scaler: &mut Scaler, source: &Source) -> Result<String> {
@@ -444,9 +526,11 @@ fn capture_smoke(device: &Device, scaler: &mut Scaler) -> Result<String> {
     ) -> LRESULT {
         match msg {
             WM_PAINT => {
+                static TICK: AtomicU32 = AtomicU32::new(0);
+                let tick = TICK.fetch_add(1, Ordering::Relaxed);
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                let brush = CreateSolidBrush(COLORREF(0x003070B0));
+                let brush = CreateSolidBrush(COLORREF(0x003070B0 ^ (tick & 0x0F)));
                 let mut rc = windows::Win32::Foundation::RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 FillRect(hdc, &rc, brush);
@@ -548,9 +632,59 @@ fn capture_smoke(device: &Device, scaler: &mut Scaler) -> Result<String> {
         if mean < 1.0 {
             return Err(anyhow!("la capture de fenetre donne une image noire"));
         }
+
+        // Grow the window: the capture pool must follow the new size. Without
+        // it the frames keep the old pool size and the picture loses pixels.
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOP, 60, 60, 760, 520, SWP_NOACTIVATE);
+            let _ = InvalidateRect(hwnd, None, true);
+        }
+        pump(150);
+        let mut resized: Option<(u32, u32)> = None;
+        // First without repainting the window: a resize alone should give a
+        // frame at the new size. If the desktop sends none, ask for a repaint.
+        for _ in 0..200 {
+            pump(2);
+            if capture.update(&device.device, &device.ctx)? {
+                resized = Some(capture.size());
+                break;
+            }
+        }
+        let mut needed_repaint = false;
+        if resized.is_none() {
+            needed_repaint = true;
+            for tick in 0..600 {
+                if tick % 8 == 0 {
+                    unsafe {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+                pump(2);
+                if capture.update(&device.device, &device.ctx)? {
+                    resized = Some(capture.size());
+                    break;
+                }
+            }
+        }
+        let resized =
+            resized.ok_or_else(|| anyhow!("aucune image apres agrandissement de la fenetre"))?;
+        if resized.0 <= src_size.0 || resized.1 <= src_size.1 {
+            return Err(anyhow!(
+                "la capture garde l'ancienne taille apres agrandissement : {}x{} puis {}x{}",
+                src_size.0,
+                src_size.1,
+                resized.0,
+                resized.1
+            ));
+        }
         Ok(format!(
-            "capture de fenetre : {}x{} capturee, moyenne {:.1} : ok",
-            src_size.0, src_size.1, mean
+            "capture de fenetre : {}x{} capturee, moyenne {:.1}, puis {}x{} apres agrandissement{} : ok",
+            src_size.0,
+            src_size.1,
+            mean,
+            resized.0,
+            resized.1,
+            if needed_repaint { " (apres rafraichissement)" } else { "" }
         ))
     })();
 
@@ -812,6 +946,26 @@ fn window_modes_check() -> Result<String> {
         {
             return Err(anyhow!("le mode fenetre garde la taille de l'ecran"));
         }
+        // The forced window must be large and 16:9, so the game keeps almost
+        // as many pixels as the screen.
+        let mut client = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetClientRect(hwnd, &mut client);
+        }
+        let cw = client.right - client.left;
+        let ch = client.bottom - client.top;
+        let monitor_w = monitor.right - monitor.left;
+        let monitor_h = monitor.bottom - monitor.top;
+        if cw < monitor_w * 4 / 5 || ch < monitor_h * 3 / 5 {
+            return Err(anyhow!(
+                "le mode fenetre donne une fenetre trop petite ({cw}x{ch} pour un ecran {monitor_w}x{monitor_h})"
+            ));
+        }
+        if (cw * 9 - ch * 16).abs() * 100 > cw * 9 {
+            return Err(anyhow!(
+                "le mode fenetre ne garde pas le format 16:9 ({cw}x{ch})"
+            ));
+        }
         crate::win::restore_window(handle, saved)?;
         let rc = rect_of(hwnd);
         let style = style_of(hwnd);
@@ -973,6 +1127,27 @@ fn z_order_check() -> Result<String> {
     }
     result?;
     Ok("ordre des fenetres : detection de la fenetre au-dessus : ok".to_string())
+}
+
+/// The low-pixel warning must fire for a small game picture shown large, and
+/// stay quiet for native sizes and for the pixel-art filters.
+fn pixels_check() -> Result<String> {
+    use crate::ui::pixels_are_low;
+    let cases = [
+        ((1280, 720), (1920, 1080), ScaleMode::Fsr1, true, "720p sur 1080p"),
+        ((1920, 1080), (1920, 1080), ScaleMode::Fsr1, false, "natif"),
+        ((1900, 1068), (1920, 1080), ScaleMode::Fsr1, false, "presque natif"),
+        ((1280, 720), (1920, 1080), ScaleMode::Integer, false, "pixel art entier"),
+        ((1280, 720), (1920, 1080), ScaleMode::Xbr, false, "pixel art xbr"),
+        ((1600, 1200), (1440, 1080), ScaleMode::Fsr1, false, "4:3 natif"),
+        ((720, 1280), (1080, 1920), ScaleMode::Cas, true, "format portrait"),
+    ];
+    for (src, view, mode, expected, name) in cases {
+        if pixels_are_low(src, view, mode) != expected {
+            return Err(anyhow!("avertissement de pixels faux pour {name}"));
+        }
+    }
+    Ok(format!("avertissement de pixels : {} cas verifies : ok", cases.len()))
 }
 
 /// The frame rate is built from real frame gaps, never from the refresh rate.

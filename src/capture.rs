@@ -14,6 +14,7 @@ use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
     GraphicsCaptureSession,
 };
+use windows::Graphics::SizeInt32;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Graphics::Direct3D11::{
@@ -82,6 +83,7 @@ impl FrameSignal {
 
 pub struct WindowCapture {
     pool: Direct3D11CaptureFramePool,
+    rt_device: IDirect3DDevice,
     _session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
     signal: Arc<FrameSignal>,
@@ -152,6 +154,7 @@ impl WindowCapture {
 
         Ok(Self {
             pool,
+            rt_device,
             _session: session,
             _item: item,
             signal,
@@ -243,11 +246,41 @@ impl WindowCapture {
         };
 
         let content = frame.ContentSize()?;
-        let width = content.Width.max(1) as u32;
-        let height = content.Height.max(1) as u32;
+        if content.Width <= 0 || content.Height <= 0 {
+            let _ = frame.Close();
+            return Ok(false);
+        }
+        let width = content.Width as u32;
+        let height = content.Height as u32;
+        if self.size != (width, height) {
+            // The window changed size (borderless switch, game resolution, user
+            // resize). The pool keeps its creation size until it is recreated;
+            // without this the capture stays clipped to the old size and the
+            // picture loses pixels.
+            let _ = frame.Close();
+            let size = SizeInt32 {
+                Width: width as i32,
+                Height: height as i32,
+            };
+            self.pool
+                .Recreate(
+                    &self.rt_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    size,
+                )
+                .map_err(|e| anyhow!("redimensionnement de la capture impossible : {e}"))?;
+            self.size = (width, height);
+            self.texture = None;
+            self.srv = None;
+            crate::settings::log(&format!(
+                "capture : fenetre redimensionnee, capture en {width}x{height}"
+            ));
+            return Ok(false);
+        }
 
         let result = (|| -> Result<()> {
-            if self.texture.is_none() || self.size != (width, height) {
+            if self.texture.is_none() {
                 self.create_target(device, width, height)?;
             }
             let surface = frame.Surface()?;

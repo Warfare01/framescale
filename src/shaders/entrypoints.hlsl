@@ -63,14 +63,18 @@ void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) { }
 float4 PSEasu(VSOut i) : SV_Target
 {
     AF3 pix;
-    FsrEasuF(pix, AU2(i.pos.xy), fsrCon0, fsrCon1, fsrCon2, fsrCon3);
+    // Pixel position counted from the picture corner, without the black bars:
+    // EASU expects the coordinates of the scaled image itself.
+    FsrEasuF(pix, AU2(i.pos.xy - dstOrigin), fsrCon0, fsrCon1, fsrCon2, fsrCon3);
     return float4(pix, 1.0);
 }
 
 float4 PSRcas(VSOut i) : SV_Target
 {
     AF1 r, g, b;
-    FsrRcasF(r, g, b, ASU2(i.pos.xy), fsrRcasCon);
+    // Same reason: the second pass reads the intermediate image at the
+    // picture position, not at the screen position inside the bars.
+    FsrRcasF(r, g, b, ASU2(i.pos.xy - dstOrigin), fsrRcasCon);
     return float4(r, g, b, 1.0);
 }
 

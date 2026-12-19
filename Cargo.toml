@@ -1,6 +1,6 @@
 [package]
 name = "framescale"
-version = "2.0.5"
+version = "2.0.6"
 edition = "2021"
 description = "Upscale the window of a game and show it borderless fullscreen"
 license = "GPL-3.0-only"

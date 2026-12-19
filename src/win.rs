@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -397,6 +397,21 @@ pub fn monitor_rect(h: WinHandle) -> Option<RECT> {
     unsafe { GetMonitorInfoW(monitor, &mut info) }
         .as_bool()
         .then_some(info.rcMonitor)
+}
+
+/// Part of the monitor that is free of the taskbar and other app bars.
+fn monitor_work_rect(hwnd: HWND) -> Option<RECT> {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if monitor.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
 }
 
 #[derive(Clone, Debug)]
@@ -776,20 +791,50 @@ pub fn make_windowed(h: WinHandle) -> Result<SavedWindowState> {
         minimized,
     };
 
-    let monitor_w = (monitor.right - monitor.left).max(320);
-    let monitor_h = (monitor.bottom - monitor.top).max(240);
-    // A 16:9 window that leaves the desktop visible around it.
-    let max_width = (monitor_w - 80).max(320);
-    let width = (monitor_w * 3 / 4).clamp(320, 1280).min(max_width);
-    let height = ((width * 9 / 16).min(monitor_h * 3 / 4))
-        .min((monitor_h - 80).max(240))
-        .max(240);
-    let x = monitor.left + (monitor_w - width) / 2;
-    let y = monitor.top + (monitor_h - height) / 2;
-
+    // Center inside the free part of the monitor, so the window never hides
+    // under the taskbar.
+    let work = monitor_work_rect(hwnd).unwrap_or(monitor);
+    let work_w = (work.right - work.left).max(320);
+    let work_h = (work.bottom - work.top).max(240);
     let remove = WS_POPUP.0 as isize | WS_MAXIMIZE.0 as isize | WS_MINIMIZE.0 as isize;
     let new_style = (style & !remove) | WS_OVERLAPPEDWINDOW.0 as isize | WS_VISIBLE.0 as isize;
     let new_ex_style = ex_style & !(WS_EX_TOPMOST.0 as isize);
+
+    // A 16:9 window as large as the work area allows, with its frame still
+    // visible. A small window makes the game draw far fewer pixels than the
+    // screen, and the enlarged picture looks pixelated.
+    let max_client_w = (work_w - 48).max(320);
+    let max_client_h = (work_h - 64).max(240);
+    let mut client_w = ((work_w as i64 * 9 / 10) as i32).min(max_client_w);
+    let mut client_h = client_w * 9 / 16;
+    if client_h > max_client_h {
+        client_h = max_client_h;
+        client_w = client_h * 16 / 9;
+    }
+    // Whole multiples of 16 pixels: a clean 16:9 size for the game.
+    let client_w = (client_w / 16 * 16).max(320);
+    let client_h = (client_w * 9 / 16).max(180);
+    let mut frame = RECT {
+        left: 0,
+        top: 0,
+        right: client_w,
+        bottom: client_h,
+    };
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+            &mut frame,
+            WINDOW_STYLE(new_style as u32),
+            BOOL(0),
+            WINDOW_EX_STYLE(new_ex_style as u32),
+            dpi,
+        );
+    }
+    let width = (frame.right - frame.left).max(320);
+    let height = (frame.bottom - frame.top).max(240);
+    let x = work.left + (work_w - width) / 2;
+    let y = work.top + (work_h - height) / 2;
     let is_windowed = |hwnd: HWND| -> bool {
         let Some(rc) = window_rect(hwnd) else {
             return false;
@@ -797,7 +842,7 @@ pub fn make_windowed(h: WinHandle) -> Result<SavedWindowState> {
         let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
         let framed = (st & WS_CAPTION.0 as isize) == WS_CAPTION.0 as isize
             && (st & WS_THICKFRAME.0 as isize) != 0;
-        let smaller = (rc.right - rc.left) < monitor_w || (rc.bottom - rc.top) < monitor_h;
+        let smaller = (rc.right - rc.left) < work_w || (rc.bottom - rc.top) < work_h;
         framed && smaller
     };
 

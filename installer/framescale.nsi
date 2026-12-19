@@ -10,7 +10,7 @@ Unicode true
 SetCompressor /SOLID lzma
 
 !define APP "FrameScale"
-!define VERSION "2.0.5"
+!define VERSION "2.0.6"
 !define PUBLISHER "FrameScale"
 !define EXE "framescale.exe"
 
@@ -25,7 +25,7 @@ ShowUnInstDetails show
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
-VIProductVersion "2.0.5.0"
+VIProductVersion "2.0.6.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "Installateur de ${APP}"

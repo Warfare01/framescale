@@ -209,7 +209,7 @@ struct Constants {
     dst_size: [f32; 2],
     sharpness: f32,
     blend: f32,
-    pad: [f32; 2],
+    dst_origin: [f32; 2],
     fsr_con: [[u32; 4]; 4],
     fsr_rcas: [u32; 4],
     nis_con: [f32; 12],
@@ -225,7 +225,7 @@ impl Default for Constants {
             dst_size: [1.0; 2],
             sharpness: 0.0,
             blend: 0.5,
-            pad: [0.0; 2],
+            dst_origin: [0.0; 2],
             fsr_con: [[0; 4]; 4],
             fsr_rcas: [0; 4],
             nis_con: [0.0; 12],
@@ -469,6 +469,8 @@ impl Scaler {
             src_size: [src_size.0 as f32, src_size.1 as f32],
             tex_size: [src_size.0 as f32, src_size.1 as f32],
             dst_size: [view_w as f32, view_h as f32],
+            // The first pass draws into the intermediate image at (0, 0).
+            dst_origin: [0.0, 0.0],
             sharpness,
             ..Default::default()
         };
@@ -514,6 +516,10 @@ impl Scaler {
             second.src_size = size;
             second.tex_size = size;
             second.dst_size = size;
+            // The sharpening pass draws inside the picture area, which starts
+            // below or right of the target corner when black bars are kept.
+            // RCAS counts its pixel from there.
+            second.dst_origin = [view_x as f32, view_y as f32];
             self.render_pass(
                 ctx,
                 &mid_srv,
@@ -534,6 +540,8 @@ impl Scaler {
                 ScaleMode::Xbr => (&self.ps_xbr, &self.sampler_point),
                 ScaleMode::Fsr1 => (&self.ps_easu, &self.sampler_lin),
             };
+            let mut direct = constants;
+            direct.dst_origin = [view_x as f32, view_y as f32];
             self.render_pass(
                 ctx,
                 src,
@@ -541,7 +549,7 @@ impl Scaler {
                 (view_x, view_y, view_w, view_h),
                 ps,
                 sampler,
-                &constants,
+                &direct,
             )?;
         }
         Ok(())
@@ -682,7 +690,7 @@ impl Scaler {
 
 /// Where the picture goes inside the overlay: full screen, aspect fit, or an
 /// integer ratio with black bars.
-fn viewport(profile: &Profile, src: (u32, u32), dst: (u32, u32)) -> (u32, u32, i32, i32) {
+pub(crate) fn viewport(profile: &Profile, src: (u32, u32), dst: (u32, u32)) -> (u32, u32, i32, i32) {
     if profile.mode == ScaleMode::Integer {
         let kx = dst.0 / src.0.max(1);
         let ky = dst.1 / src.1.max(1);

@@ -14,8 +14,7 @@ cbuffer Params : register(b0)
     float2 dstSize;     // size of the viewport, in pixels
     float  sharpness;   // 0..1
     float  blend;       // 0..1, weight of the second image in PSBlend
-    float  pad1;
-    float  pad2;
+    float2 dstOrigin;   // top-left corner of the viewport in the target, in pixels
     uint4  fsrCon0;
     uint4  fsrCon1;
     uint4  fsrCon2;

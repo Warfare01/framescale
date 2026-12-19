@@ -479,10 +479,10 @@ impl FrameScaleApp {
                 ))
                 .on_hover_text(tr(
                     l,
-                    "Pour un jeu bloque en plein ecran : FrameScale le met dans une fenetre plus petite, a agrandir ensuite. Clique encore pour remettre comme avant.",
-                    "For a game stuck in fullscreen: FrameScale puts it in a smaller window, to upscale next. Click again to put it back.",
-                    "Para un juego bloqueado en pantalla completa: FrameScale lo pone en una ventana mas pequena, para ampliar despues. Pulsa otra vez para volver atras.",
-                    "Fuer ein Spiel, das im Vollbild festhaengt: FrameScale setzt es in ein kleineres Fenster, das dann vergroessert wird. Nochmal klicken setzt es zurueck.",
+                    "Pour un jeu bloque en plein ecran : FrameScale le met dans une grande fenetre 16:9, proche de la taille de l'ecran, pour garder un maximum de pixels. Clique encore pour remettre comme avant.",
+                    "For a game stuck in fullscreen: FrameScale puts it in a large 16:9 window, close to the screen size, to keep as many pixels as possible. Click again to put it back.",
+                    "Para un juego bloqueado en pantalla completa: FrameScale lo pone en una ventana grande 16:9, cerca del tamaño de la pantalla, para conservar el máximo de píxeles. Pulsa otra vez para volver atrás.",
+                    "Fuer ein Spiel, das im Vollbild festhaengt: FrameScale setzt es in ein grosses 16:9-Fenster nahe der Bildschirmgroesse, damit moeglichst viele Pixel bleiben. Nochmal klicken setzt es zurueck.",
                 ))
                 .clicked()
             {
@@ -1318,11 +1318,46 @@ impl FrameScaleApp {
                     ui.label(tr(l, "• doublee", "• doubled", "• duplicada", "• verdoppelt"));
                 }
             });
+            // A small game window enlarged to a bigger screen looks soft or
+            // pixelated: say it plainly and tell what gives more pixels.
+            if pixels_are_low(
+                status.src_size,
+                status.view_size,
+                self.engine.profile.mode,
+            ) {
+                let (sw, sh) = status.src_size;
+                let (vw, vh) = status.view_size;
+                let text = match l {
+                    Lang::Fr => format!(
+                        "Le jeu donne {sw}x{sh} pixels pour {vw}x{vh} affiches. Pour plus de nettete, coche Plein ecran sans bordure puis relance (ou appuie sur Ctrl+Alt+B), ou monte la resolution dans le jeu."
+                    ),
+                    Lang::En => format!(
+                        "The game gives {sw}x{sh} pixels for {vw}x{vh} shown. For a sharper picture, tick Borderless fullscreen then restart (or press Ctrl+Alt+B), or raise the resolution in the game."
+                    ),
+                    Lang::Es => format!(
+                        "El juego da {sw}x{sh} píxeles para {vw}x{vh} mostrados. Para más nitidez, marca Pantalla completa sin bordes y reinicia (o pulsa Ctrl+Alt+B), o sube la resolución en el juego."
+                    ),
+                    Lang::De => format!(
+                        "Das Spiel liefert {sw}x{sh} Pixel fuer {vw}x{vh} angezeigte. Fuer ein schaerferes Bild aktiviere Randloses Vollbild und starte neu (oder druecke Ctrl+Alt+B), oder erhoehe die Aufloesung im Spiel."
+                    ),
+                };
+                ui.colored_label(ALERT, text);
+            }
             if let Some(error) = status.error {
                 ui.colored_label(ALERT, error);
             }
         }
     }
+}
+
+/// True when the game gives clearly fewer pixels than the picture area shown.
+/// The pixel-art filters (Integer, xBR) enlarge blocks on purpose, so they
+/// never raise the warning.
+pub fn pixels_are_low(src: (u32, u32), view: (u32, u32), mode: ScaleMode) -> bool {
+    !matches!(mode, ScaleMode::Integer | ScaleMode::Xbr)
+        && src.0 > 0
+        && view.0 > 0
+        && (src.0 * 20 < view.0 * 19 || src.1 * 20 < view.1 * 19)
 }
 
 impl eframe::App for FrameScaleApp {
