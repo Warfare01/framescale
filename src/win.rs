@@ -293,6 +293,34 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
     unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok().then_some(rect)
 }
 
+/// True when the window has the popup style, no title bar, and covers the
+/// whole given monitor. Both a borderless fullscreen game and our own
+/// borderless change produce this.
+fn covers_monitor(hwnd: HWND, monitor: &RECT) -> bool {
+    let Some(rc) = window_rect(hwnd) else {
+        return false;
+    };
+    let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let popup = (st & WS_POPUP.0 as isize) != 0;
+    let no_caption = (st & WS_CAPTION.0 as isize) == 0;
+    popup
+        && no_caption
+        && rc.left <= monitor.left
+        && rc.top <= monitor.top
+        && rc.right >= monitor.right
+        && rc.bottom >= monitor.bottom
+}
+
+/// True when the window already fills its monitor without a border, like a
+/// game in Windowed Fullscreen. Changing its style is then useless, and some
+/// games (Fortnite) answer by switching display mode in a loop.
+pub fn fills_monitor(h: WinHandle) -> bool {
+    let Some(monitor) = monitor_rect(h) else {
+        return false;
+    };
+    covers_monitor(h.hwnd(), &monitor)
+}
+
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let list = &mut *(lparam.0 as *mut Vec<WindowRef>);
 
@@ -722,20 +750,7 @@ pub fn enable_borderless(h: WinHandle, topmost: bool) -> Result<SavedWindowState
         maximized,
         minimized,
     };
-    let covers = |hwnd: HWND| -> bool {
-        let Some(rc) = window_rect(hwnd) else {
-            return false;
-        };
-        let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
-        let popup = (st & WS_POPUP.0 as isize) != 0;
-        let no_caption = (st & WS_CAPTION.0 as isize) == 0;
-        popup
-            && no_caption
-            && rc.left <= monitor.left
-            && rc.top <= monitor.top
-            && rc.right >= monitor.right
-            && rc.bottom >= monitor.bottom
-    };
+    let covers = |hwnd: HWND| -> bool { covers_monitor(hwnd, &monitor) };
 
     let applied = apply_window_style(
         hwnd,

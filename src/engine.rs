@@ -1,13 +1,50 @@
 // Glue between the interface, the settings, the hotkeys and the overlay.
 
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::hotkeys::{HotkeyAction, HotkeyListener};
 use crate::lang::{tr, Lang};
 use crate::overlay::{Overlay, OverlayStatus};
 use crate::settings::{self, preset_display, HotkeySet, PresetChoice, Profile, Settings};
 use crate::win::{self, SavedWindowState, WinHandle, WindowRef};
+
+/// How long the chosen game window may stay hidden (a display mode change, a
+/// loading screen) before FrameScale looks for another window of the game. A
+/// short hide keeps the same target: the overlay hides and waits for it.
+const HIDDEN_GRACE: Duration = Duration::from_millis(1500);
+
+/// Time let to the game, after a borderless change, to put its own frame back
+/// if it does not accept the new style.
+const BORDERLESS_SETTLE: Duration = Duration::from_millis(200);
+
+/// Whether the overlay should leave the chosen window for another window of
+/// the same game. A window that goes hidden for a moment stays the target.
+/// Only a closed window, or one hidden for longer than `grace` while the game
+/// shows another window, is replaced.
+pub(crate) fn should_switch_window(
+    valid: bool,
+    shown: bool,
+    hidden_for: Duration,
+    grace: Duration,
+    other_window: bool,
+) -> bool {
+    if valid && shown {
+        return false;
+    }
+    if !other_window {
+        return false;
+    }
+    !valid || hidden_for >= grace
+}
+
+/// Result of asking the game window to go borderless fullscreen.
+enum BorderlessApply {
+    /// FrameScale changed the window style.
+    Changed,
+    /// The window already filled its screen: it was left alone.
+    AlreadyFullscreen,
+}
 
 pub struct Engine {
     pub settings: Settings,
@@ -24,6 +61,8 @@ pub struct Engine {
     /// Note from the last start (for example a refused borderless mode), kept
     /// to show it with a later capture error.
     start_note: Option<String>,
+    /// When the chosen window was first seen hidden, if it is still hidden.
+    hidden_since: Option<Instant>,
 }
 
 impl Engine {
@@ -49,6 +88,7 @@ impl Engine {
             bound_hotkeys: None,
             auto_start_armed: true,
             start_note: None,
+            hidden_since: None,
         }
     }
 
@@ -95,6 +135,7 @@ impl Engine {
         }
         self.target = Some(window);
         self.auto_start_armed = true;
+        self.hidden_since = None;
         self.rebind_hotkeys();
     }
 
@@ -104,6 +145,52 @@ impl Engine {
 
     pub fn status(&self) -> Option<OverlayStatus> {
         self.overlay.as_ref().map(|o| o.status())
+    }
+
+    /// Give the game window back its own style, if FrameScale changed it.
+    fn restore_saved(&mut self) {
+        if let Some((handle, saved)) = self.saved_window.take() {
+            if handle.is_valid() {
+                let _ = win::restore_window(handle, saved);
+            }
+        }
+    }
+
+    /// Put the game window in borderless fullscreen. A window that already
+    /// fills its screen is left alone. A game that puts its own frame back
+    /// during the check is treated as a refusal and its window is restored,
+    /// so FrameScale does not fight it on every start.
+    fn apply_borderless(&mut self, handle: WinHandle) -> Result<BorderlessApply, String> {
+        // Start from the game's own window state, even if FrameScale put it in
+        // a window before.
+        self.restore_saved();
+        if win::fills_monitor(handle) {
+            // Borderless fullscreen or fullscreen already fills the screen
+            // (Windowed Fullscreen in Fortnite). Touching its style is useless,
+            // and some games answer by switching display mode again and again.
+            settings::log("fenetre du jeu deja en plein ecran : style inchange");
+            return Ok(BorderlessApply::AlreadyFullscreen);
+        }
+        // The game window stays in the normal z-order: the overlay is the one
+        // kept on top, so the game cannot cover it by taking focus.
+        match win::enable_borderless(handle, false) {
+            Ok(saved) => {
+                self.saved_window = Some((handle, saved));
+                std::thread::sleep(BORDERLESS_SETTLE);
+                if !win::fills_monitor(handle) {
+                    self.restore_saved();
+                    settings::log(
+                        "fenetre : le jeu a remis son cadre, plein ecran sans bordure abandonne",
+                    );
+                    return Err(
+                        "le jeu a remis sa propre fenetre : choisis Plein ecran fenetre dans ses options"
+                            .to_string(),
+                    );
+                }
+                Ok(BorderlessApply::Changed)
+            }
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     pub fn start(&mut self) {
@@ -124,29 +211,15 @@ impl Engine {
         if self.overlay.is_some() {
             return;
         }
+        self.hidden_since = None;
 
         let mut borderless_note: Option<String> = None;
         if self.profile.borderless {
-            // Start from the game's own window state, even if FrameScale put
-            // it in a window before.
-            if let Some((handle, saved)) = self.saved_window.take() {
-                if handle.is_valid() {
-                    let _ = win::restore_window(handle, saved);
-                }
-            }
-            // The game window stays in the normal z-order: the overlay is the
-            // one kept on top, so the game cannot cover it by taking focus.
-            match win::enable_borderless(target.handle, false) {
-                Ok(saved) => {
-                    self.saved_window = Some((target.handle, saved));
-                    std::thread::sleep(Duration::from_millis(150));
-                }
-                Err(err) => {
-                    // Some games keep their own window mode. Scaling the window
-                    // as it is still works, so go on with a warning.
-                    borderless_note = Some(err.to_string());
-                    self.profile.borderless = false;
-                }
+            if let Err(note) = self.apply_borderless(target.handle) {
+                // Some games keep their own window mode. Scaling the window as
+                // it is still works, so go on with a warning.
+                borderless_note = Some(note);
+                self.profile.borderless = false;
             }
         }
 
@@ -182,23 +255,18 @@ impl Engine {
                         "Start nicht moeglich: ",
                     )
                 );
-                if let Some((handle, saved)) = self.saved_window.take() {
-                    let _ = win::restore_window(handle, saved);
-                }
+                self.restore_saved();
             }
         }
     }
 
     pub fn stop(&mut self) {
         self.start_note = None;
+        self.hidden_since = None;
         if let Some(mut overlay) = self.overlay.take() {
             overlay.stop();
         }
-        if let Some((handle, saved)) = self.saved_window.take() {
-            if handle.is_valid() {
-                let _ = win::restore_window(handle, saved);
-            }
-        }
+        self.restore_saved();
     }
 
     pub fn toggle_scaling(&mut self) {
@@ -262,9 +330,8 @@ impl Engine {
                 return;
             }
         };
-        match win::enable_borderless(target.handle, false) {
-            Ok(saved) => {
-                self.saved_window = Some((target.handle, saved));
+        match self.apply_borderless(target.handle) {
+            Ok(BorderlessApply::Changed) => {
                 self.profile.borderless = true;
                 self.message = tr(
                     self.lang(),
@@ -272,6 +339,16 @@ impl Engine {
                     "Game window in borderless fullscreen.",
                     "Ventana del juego en pantalla completa sin bordes.",
                     "Spielfenster im randlosen Vollbild.",
+                )
+                .to_string();
+            }
+            Ok(BorderlessApply::AlreadyFullscreen) => {
+                self.message = tr(
+                    self.lang(),
+                    "La fenetre du jeu est deja en plein ecran.",
+                    "The game window is already fullscreen.",
+                    "La ventana del juego ya esta a pantalla completa.",
+                    "Das Spielfenster ist bereits im Vollbild.",
                 )
                 .to_string();
             }
@@ -543,14 +620,26 @@ impl Engine {
                 };
             }
         } else if self.overlay.is_some() {
-            // The chosen window is hidden (a splash screen that stays alive, a
-            // minimized window) and the same game shows another window: move
-            // the capture to that window.
+            // The chosen window can go hidden for a moment (a display mode
+            // change, a loading screen). Keep it as the target and let the
+            // overlay wait: switching window on every hide restarts the capture
+            // and, with borderless on, fights games like Fortnite. Only a closed
+            // window, or one hidden for good while the game shows another
+            // window, is replaced.
             if let Some(target) = self.target.clone() {
-                if !target.handle.is_valid() || !win::is_shown(target.handle.hwnd()) {
+                let valid = target.handle.is_valid();
+                let shown = valid && win::is_shown(target.handle.hwnd());
+                if shown {
+                    self.hidden_since = None;
+                } else {
+                    let since = *self.hidden_since.get_or_insert_with(Instant::now);
                     let other = win::largest_window_of(&target.exe)
                         .is_some_and(|window| window.handle != target.handle);
-                    if other {
+                    if should_switch_window(valid, shown, since.elapsed(), HIDDEN_GRACE, other) {
+                        settings::log(&format!(
+                            "fenetre : {} fermee ou cachee durablement, recherche d'une autre fenetre",
+                            target.exe
+                        ));
                         self.stop();
                         self.retry_with_new_window();
                     }

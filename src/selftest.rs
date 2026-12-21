@@ -137,13 +137,14 @@ pub fn run() -> Result<String> {
     let window_mode_line = window_modes_check()?;
     let pixels_line = pixels_check()?;
     let window_pick_line = window_pick_check()?;
+    let hidden_line = hidden_window_check()?;
     let z_order_line = z_order_check()?;
     let rates_line = rates_check()?;
     let preset_line = presets_check()?;
     let hotkey_line = crate::hotkeys::check().map_err(|err| anyhow!(err))?;
 
     Ok(format!(
-        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{aspect_line}\n{integer_fill_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{pixels_line}\n{window_pick_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
+        "pilote : {driver}\n{amd_line}\n{adlx_line}\n{adapter_line}\nshaders compiles, {} methodes rendues\n{}\n{nis_line}\n{cas_line}\n{aspect_line}\n{integer_fill_line}\n{blend_line}\n{capture_line}\n{stats_line}\n{stats_toggle_line}\n{window_mode_line}\n{pixels_line}\n{window_pick_line}\n{hidden_line}\n{z_order_line}\n{rates_line}\n{preset_line}\n{hotkey_line}",
         ScaleMode::ALL.len(),
         lines.join("\n")
     ))
@@ -1080,9 +1081,19 @@ fn window_modes_check() -> Result<String> {
     let before_style = style_of(hwnd);
 
     let result = (|| -> Result<()> {
+        if crate::win::fills_monitor(handle) {
+            return Err(anyhow!(
+                "une fenetre normale est vue comme deja en plein ecran"
+            ));
+        }
         let monitor = crate::win::monitor_rect(handle)
             .ok_or_else(|| anyhow!("moniteur de la fenetre de test introuvable"))?;
         let saved = crate::win::enable_borderless(handle, false)?;
+        if !crate::win::fills_monitor(handle) {
+            return Err(anyhow!(
+                "le mode sans bordure n'est pas vu comme plein ecran"
+            ));
+        }
         let rc = rect_of(hwnd);
         let style = style_of(hwnd);
         if (style & WS_POPUP.0 as isize) == 0 || (style & WS_CAPTION.0 as isize) != 0 {
@@ -1096,6 +1107,11 @@ fn window_modes_check() -> Result<String> {
             return Err(anyhow!("le mode sans bordure ne couvre pas l'ecran"));
         }
         crate::win::restore_window(handle, saved)?;
+        if crate::win::fills_monitor(handle) {
+            return Err(anyhow!(
+                "la fenetre d'origine reste vue comme plein ecran apres le retour"
+            ));
+        }
         let rc = rect_of(hwnd);
         if rc.left != before.left
             || rc.top != before.top
@@ -1195,6 +1211,65 @@ fn window_pick_check() -> Result<String> {
         return Err(anyhow!("une petite fenetre est prise pour le jeu"));
     }
     Ok("choix de fenetre : la plus grande fenetre du jeu est gardee : ok".to_string())
+}
+
+/// A brief hide of the game window (display mode change, loading) must keep
+/// the same target; only a closed window, or one hidden for longer than the
+/// grace while the game shows another window, is replaced.
+fn hidden_window_check() -> Result<String> {
+    let grace = Duration::from_millis(1500);
+    let cases = [
+        (true, true, Duration::ZERO, true, false, "fenetre visible"),
+        (
+            true,
+            false,
+            Duration::from_millis(300),
+            true,
+            false,
+            "masquage court",
+        ),
+        (
+            true,
+            false,
+            Duration::from_millis(2000),
+            true,
+            true,
+            "masquage long avec autre fenetre",
+        ),
+        (
+            true,
+            false,
+            Duration::from_millis(2000),
+            false,
+            false,
+            "masquage long sans autre fenetre",
+        ),
+        (
+            false,
+            false,
+            Duration::ZERO,
+            true,
+            true,
+            "fenetre fermee avec autre fenetre",
+        ),
+        (
+            false,
+            false,
+            Duration::ZERO,
+            false,
+            false,
+            "fenetre fermee sans autre fenetre",
+        ),
+    ];
+    for (valid, shown, hidden_for, other, expected, name) in cases {
+        if crate::engine::should_switch_window(valid, shown, hidden_for, grace, other) != expected {
+            return Err(anyhow!("choix de fenetre faux pour {name}"));
+        }
+    }
+    Ok(format!(
+        "fenetre cachee : {} cas verifies, un masquage court garde la meme fenetre : ok",
+        cases.len()
+    ))
 }
 
 /// Dispatch pending messages for a short time.

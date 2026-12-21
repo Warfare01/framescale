@@ -464,10 +464,10 @@ impl FrameScaleApp {
             )
             .on_hover_text(tr(
                 l,
-                "Retire les bordures de la fenetre du jeu et l'etire sur l'ecran. L'overlay lit cette fenetre.",
-                "Removes the borders of the game window and stretches it over the screen. The overlay reads this window.",
-                "Quita los bordes de la ventana del juego y la estira por la pantalla. El overlay lee esta ventana.",
-                "Entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm. Das Overlay liest dieses Fenster.",
+                "Retire les bordures de la fenetre du jeu et l'etire sur l'ecran. L'overlay lit cette fenetre. Si la fenetre remplit deja l'ecran sans bordure, elle n'est pas changee.",
+                "Removes the borders of the game window and stretches it over the screen. The overlay reads this window. If the window already fills the screen without a border, it is left alone.",
+                "Quita los bordes de la ventana del juego y la estira por la pantalla. El overlay lee esta ventana. Si la ventana ya llena la pantalla sin bordes, no se cambia.",
+                "Entfernt die Ränder des Spielfensters und dehnt es über den Bildschirm. Das Overlay liest dieses Fenster. Füllt das Fenster den Bildschirm schon randlos, bleibt es unverändert.",
             ));
             if ui
                 .button(tr(
